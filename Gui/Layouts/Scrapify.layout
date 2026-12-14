@@ -262,15 +262,15 @@
 					</Widget>
 				</Widget>
 			</Widget>
-			<Widget type="Widget" skin="PanelEmpty" name="TrackPanel" position_real="0.019897669130187607 0.8801955990220048 0.22171688459351904 0.1039119804400978">
-				<Widget type="ImageBox" skin="ImageBox" name="TrackImage" position_real="0 0 0.21794871794871795 1" />
-				<Widget type="TextBox" skin="TextBox" name="TrackName" position_real="0.24358974358974358 0 0.7564102564102564 0.5294117647058824">
+			<Widget type="Widget" skin="PanelEmpty" name="TrackPanel" position_real="0.014212620807276862 0.8801955990220048 0.2274019329164298 0.1039119804400978">
+				<Widget type="ImageBox" skin="ImageBox" name="TrackImage" position_real="0 0 0.2125 1" />
+				<Widget type="TextBox" skin="TextBox" name="TrackName" position_real="0.2375 0 0.7375 0.5294117647058824">
 					<Property key="Caption" value="Name" />
 					<Property key="FontName" value="SM_Button" />
 					<Property key="TextAlign" value="Left VCenter" />
 					<Property key="FontHeight" value="22" />
 				</Widget>
-				<Widget type="TextBox" skin="TextBox" name="TrackAuthor" position_real="0.24358974358974358 0.5294117647058824 0.7564102564102564 0.47058823529411764">
+				<Widget type="TextBox" skin="TextBox" name="TrackAuthor" position_real="0.2375 0.5294117647058824 0.7375 0.47058823529411764">
 					<Property key="Caption" value="Author" />
 					<Property key="FontName" value="SM_Button" />
 					<Property key="TextAlign" value="Left Top" />
@@ -416,7 +416,7 @@
 				<Property key="TextAlign" value="Center" />
 				<Property key="Caption" value="FM" />
 			</Widget>
-			<Widget type="TextBox" skin="TextBox" name="TrackTimeLabel" position_real="0 0.80440097799511 1 0.034229828850855744">
+			<Widget type="TextBox" skin="TextBox" name="TrackTimeLabel" position_real="0.02274019329164298 0.8190709046454768 0.9636156907333713 0.0488997555012225">
 				<Property key="Caption" value="0:00 / 0:00" />
 				<Property key="FontName" value="SM_Button" />
 				<Property key="TextAlign" value="Center" />

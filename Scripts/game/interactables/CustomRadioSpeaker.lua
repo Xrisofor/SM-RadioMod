@@ -33,7 +33,7 @@ function CustomRadioSpeaker.client_onFixedUpdate( self, timeStep )
 end
 
 function CustomRadioSpeaker.remote_radio_controller( self, params )
-    local newAudio = params[ "currentAudio"]
+    local newAudio = params[ "currentAudio" ]
     local newState = params[ "currentPlayState" ]
     local newPosition = params[ "currentPosition" ] or 0
 
@@ -53,35 +53,37 @@ function CustomRadioSpeaker.remote_radio_controller( self, params )
     if newState and isRealTrack then
         if not TrackManager.isValidEffect( self ) then
             TrackManager.createEffect( self, newAudio )
-            self.cl_audio_effect:setParameter( "CAE_Position", (self.cl_trackPosition or 0) / 1000.0 )
         end
-        if not self.cl_audio_effect:isPlaying() then
-            self.cl_audio_effect:start()
+
+        if TrackManager.isValidEffect( self ) and not self.cl_audio_effect:isPlaying() then
+            self.cl_trackPosition = newPosition
+            self.cl_audio_effect:start( self.cl_trackPosition / 1000.0 )
             self.interactable:setPoseWeight( 0, 1 )
 
-            if not wasPlaying then
-                self.cl_trackPosition = newPosition
-                self.cl_audio_effect:setParameter( "CAE_Position", self.cl_trackPosition / 1000.0 )
-            end
-        elseif not trackChanged then
+        elseif not trackChanged and wasPlaying then
             local drift = math.abs( ( self.cl_trackPosition or 0 ) - newPosition )
+
             if drift > DRIFT_THRESHOLD_MS then
                 self.cl_trackPosition = newPosition
-                self.cl_audio_effect:setParameter( "CAE_Position", self.cl_trackPosition / 1000.0 )
+                self.cl_audio_effect:stop()
+                self.cl_audio_effect:start( self.cl_trackPosition / 1000.0 )
             end
         end
     else
         if TrackManager.isValidEffect( self ) and self.cl_audio_effect:isPlaying() then
             self.cl_audio_effect:stop()
         end
+
         self.interactable:setPoseWeight( 0, 0 )
     end
 end
 
 function CustomRadioSpeaker.remote_radio_controller_seek( self, positionMs )
     self.cl_trackPosition = positionMs or 0
-    if TrackManager.isValidEffect( self ) then
-        self.cl_audio_effect:setParameter( "CAE_Position", self.cl_trackPosition / 1000.0 )
+
+    if TrackManager.isValidEffect( self ) and self.cl_audio_effect:isPlaying() then
+        self.cl_audio_effect:stop()
+        self.cl_audio_effect:start( self.cl_trackPosition / 1000.0 )
     end
 end
 

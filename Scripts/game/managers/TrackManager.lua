@@ -41,6 +41,9 @@ function TrackManager.cl_onCreate( self )
     self.cl_currentAudio = nil
     self.cl_playState = false
     self.cl_currentPlaylist = "All Tracks"
+    self.cl_repeatMode = REPEAT_NONE
+    self.cl_shuffle = false
+    self.cl_shuffleQueue = {}
 end
 
 function TrackManager.loadCustomMusicTracks( object )
@@ -69,8 +72,8 @@ function TrackManager.loadCustomMusicTracks( object )
 
         if isEffectSet then
             for name, effect in pairs( data ) do
-                if type( name ) == "string" and name:gsub( ":", "" ) == name then
-                    local record = effect.radioMod and TrackManager.buildTrackInfo( effect.radioMod, name, name )
+                if type( name ) == "string" and name:gsub( ":", "" ) == name and type( effect ) == "table" and effect.radioMod then
+                    local record = TrackManager.buildTrackInfo( effect.radioMod, name, name )
                     addTrack( object, name, record )
                 end
             end
@@ -81,8 +84,8 @@ function TrackManager.loadCustomMusicTracks( object )
                     local success2, effects = pcall( sm.json.open, fullPath )
                     if success2 and type( effects ) == "table" then
                         for name, effect in pairs( effects ) do
-                            if type( name ) == "string" and name:gsub( ":", "" ) == name then
-                                local record = effect.radioMod and TrackManager.buildTrackInfo( effect.radioMod, name, name )
+                            if type( name ) == "string" and name:gsub( ":", "" ) == name and type( effect ) == "table" and effect.radioMod then
+                                local record = TrackManager.buildTrackInfo( effect.radioMod, name, name )
                                 addTrack( object, name, record )
                             end
                         end
@@ -385,6 +388,56 @@ function TrackManager.nextShuffleTrack( object, tracks )
     return track
 end
 
+function TrackManager.repeatModeState( mode )
+    return mode == REPEAT_TRACK or mode == REPEAT_PLAYLIST
+end
+
+function TrackManager.cycleRepeatMode( object )
+    object.cl_repeatMode = ( ( object.cl_repeatMode or REPEAT_NONE ) + 1 ) % 3
+    return object.cl_repeatMode
+end
+
+function TrackManager.setRepeatMode( object, mode )
+    object.cl_repeatMode = mode or REPEAT_NONE
+    return object.cl_repeatMode
+end
+
+function TrackManager.setShuffle( object, state, tracks )
+    object.cl_shuffle = state and true or false
+
+    if object.cl_shuffle then
+        TrackManager.rebuildShuffleQueue( object, tracks )
+    end
+
+    return object.cl_shuffle
+end
+
+function TrackManager.toggleShuffle( object, tracks )
+    return TrackManager.setShuffle( object, not object.cl_shuffle, tracks )
+end
+
+function TrackManager.sv_changeRepeatMode( object, mode )
+    object.sv_repeatMode = mode
+
+    if object.storage and object.storageSave then
+        object.storageSave.repeat_mode = mode
+        object.storage:save( object.storageSave )
+    end
+
+    object.network:sendToClients( "cl_changeRepeatMode", mode )
+end
+
+function TrackManager.sv_changeShuffle( object, state )
+    object.sv_shuffle = state
+
+    if object.storage and object.storageSave then
+        object.storageSave.shuffle = state
+        object.storage:save( object.storageSave )
+    end
+
+    object.network:sendToClients( "cl_changeShuffle", state )
+end
+
 function TrackManager.selectRandomTrack( object, callback )
     local tracks = object.tracks or {}
 
@@ -532,20 +585,47 @@ function TrackManager.changeTrack( object, newTrack, onDestroyed )
     return true
 end
 
+function TrackManager.seekTo( object, positionMs )
+    local duration = object.cl_trackDuration or 0
+    positionMs = positionMs or 0
+
+    if positionMs < 0 then
+        positionMs = 0
+    elseif positionMs > duration then
+        positionMs = duration
+    end
+
+    object.cl_trackPosition = positionMs
+
+    if TrackManager.isValidEffect( object ) and object.cl_audio_effect:isPlaying() then
+        object.cl_audio_effect:stop()
+        object.cl_audio_effect:start( positionMs / 1000.0 )
+    end
+
+    return positionMs
+end
+
+function TrackManager.sv_seekTrack( object, positionMs )
+    object.sv_trackPosition = positionMs
+
+    if object.storage and object.storageSave then
+        object.storageSave.track_position = math.floor( positionMs )
+        object.storage:save( object.storageSave )
+    end
+
+    object.network:sendToClients( "cl_seekTrack", positionMs )
+end
+
 function TrackManager.updateAudioEffect( object, play )
     if play then
         if TrackManager.hasRealTrack( object ) then
             if TrackManager.isValidEffect( object ) and not object.cl_audio_effect:isPlaying() then
-                object.cl_audio_effect:start()
+                object.cl_audio_effect:start( ( object.cl_trackPosition or 0 ) / 1000.0 )
                 object.cl_effectJustStarted = true
                 object.cl_trackStartClock = object.cl_elapsedTime or 0
                 
                 if ( object.poseWeightCount or 0 ) > 0 then
                     object.interactable:setPoseWeight( 0, 1 )
-                end
-
-                if object.cl_trackPosition and object.cl_trackPosition > 0 then
-                    object.cl_audio_effect:setParameter( "CAE_Position", object.cl_trackPosition / 1000.0 )
                 end
             end
         else
@@ -652,9 +732,6 @@ function TrackManager.updateFmAudio( object, signal, shouldPlay, dt, driftThresh
 
         if signal.track and signal.track ~= "" then
             TrackManager.createEffect( object, signal.track )
-            if TrackManager.isValidEffect( object ) then
-                object.cl_audio_effect:setParameter( "CAE_Position", object.cl_fmTrackPosition / 1000.0 )
-            end
         end
     end
 
@@ -662,14 +739,12 @@ function TrackManager.updateFmAudio( object, signal, shouldPlay, dt, driftThresh
 
     if actualPlay then
         if TrackManager.isValidEffect( object ) and not object.cl_audio_effect:isPlaying() then
-            object.cl_audio_effect:start()
+            object.cl_fmTrackPosition = signal.position or 0
+            object.cl_audio_effect:start( object.cl_fmTrackPosition / 1000.0 )
 
             if ( object.poseWeightCount or 0 ) > 0 then
                 object.interactable:setPoseWeight( 0, 1 )
             end
-
-            object.cl_fmTrackPosition = signal.position or 0
-            object.cl_audio_effect:setParameter( "CAE_Position", object.cl_fmTrackPosition / 1000.0 )
         end
     else
         if TrackManager.isValidEffect( object ) and object.cl_audio_effect:isPlaying() then
@@ -688,8 +763,10 @@ function TrackManager.updateFmAudio( object, signal, shouldPlay, dt, driftThresh
         local drift = math.abs( ( object.cl_fmTrackPosition or 0 ) - ( signal.position or 0 ) )
         if drift > driftThresholdMs then
             object.cl_fmTrackPosition = signal.position or 0
-            if TrackManager.isValidEffect( object ) then
-                object.cl_audio_effect:setParameter( "CAE_Position", object.cl_fmTrackPosition / 1000.0 )
+
+            if TrackManager.isValidEffect( object ) and object.cl_audio_effect:isPlaying() then
+                object.cl_audio_effect:stop()
+                object.cl_audio_effect:start( object.cl_fmTrackPosition / 1000.0 )
             end
         end
     end

@@ -1,6 +1,12 @@
-dofile("$CONTENT_DATA/Scripts/game/Utilities.lua")
+dofile("$CONTENT_DATA/Scripts/game/managers/TrackManager.lua")
+dofile( "$CONTENT_DATA/Scripts/game/Utilities.lua" )
 
 CustomRadio = class()
+
+MAIN_LAYOUT = "$CONTENT_DATA/Gui/Layouts/Scrapify.layout"
+TRACK_ITEM_LAYOUT = "$CONTENT_DATA/Gui/Layouts/TrackItem.layout"
+PLAY_ICON = "$CONTENT_DATA/Gui/Layouts/play-circle.png"
+STOP_ICON = "$CONTENT_DATA/Gui/Layouts/stop-circle.png"
 
 CustomRadio.maxParentCount = 1
 CustomRadio.connectionInput = sm.interactable.connectionType.logic + sm.interactable.connectionType.seated +
@@ -15,6 +21,13 @@ CustomRadio.componentType = "customRadio"
 local ANTENNA_UUIDS = {
     [tostring(sm.uuid.new("70eda77b-aff9-4c23-a818-0fcaaf6d577d"))] = true,
     [tostring(sm.uuid.new("30165326-52c4-4faa-b76f-b12fc5f19efb"))] = true
+}
+
+-- Every shape here receives "remote_radio_controller" broadcasts from send_toSpeaker.
+-- TODO: replace the placeholder with CustomBeatEmitter's real shape UUID from its description.json.
+local SPEAKER_BROADCAST_UUIDS = {
+    [tostring(sm.uuid.new("99ae2a73-b28d-4b7c-a558-104ed1b59b1d"))] = true, -- CustomRadioSpeaker
+    [tostring(sm.uuid.new("9be1c109-180a-480b-bc60-81ef99ba9284"))] = true  -- CustomBeatEmitter (placeholder)
 }
 
 local SLOTS_PER_PAGE = 9
@@ -53,22 +66,22 @@ function CustomRadio:consumeFlag(flag)
 end
 
 function CustomRadio:isValidEffect()
-    return self.cl_audio_effect ~= nil and sm.exists(self.cl_audio_effect)
+    return TrackManager.isValidEffect(self)
 end
 
 function CustomRadio:hasRealTrack()
-    return self.cl_currentAudioName ~= nil and self.cl_currentAudioName ~= ""
+    return TrackManager.hasRealTrack(self)
 end
 
 function CustomRadio:getActiveTracks()
-    return Utilities.getPlaylistTracks(self, self.cl_currentPlaylist)
+    return TrackManager.getPlaylistTracks(self, self.cl_currentPlaylist)
 end
 
 function CustomRadio:rebuildShuffleQueue()
     local activeTracks = self:getActiveTracks()
     local pool = {}
     for _, t in ipairs(activeTracks) do
-        if t ~= self.cl_currentAudioName then
+        if t ~= self.cl_currentAudio then
             table.insert(pool, t)
         end
     end
@@ -142,10 +155,9 @@ function CustomRadio:cl_updateFMSender()
         fmdata[targetFreq] = {}
     end
 
-    if self.cl_currentAudioName and self.cl_currentAudioName ~= "" then
+    if self.cl_currentAudio and self.cl_currentAudio ~= "" then
         fmdata[targetFreq][myId] = {
-            track = self.cl_currentAudioName,
-            volume = self.cl_currentAudioVolume,
+            track = self.cl_currentAudio,
             playState = self.cl_playState,
             playSpeed = self.cl_playSpeed,
             position = self.cl_trackPosition or 0
@@ -164,7 +176,6 @@ function CustomRadio.server_onCreate(self)
 
     local defaults = {
         track = nil,
-        volume = 1,
         play_state = false,
         play_speed = 1,
         playlist = "All Tracks",
@@ -181,7 +192,6 @@ function CustomRadio.server_onCreate(self)
     end
 
     self.sv_audioName = self.storageSave.track
-    self.sv_volumeLevel = self.storageSave.volume
     self.sv_playState = self.storageSave.play_state
     self.sv_playSpeed = self.storageSave.play_speed
     self.sv_playlist = self.storageSave.playlist
@@ -192,7 +202,7 @@ function CustomRadio.server_onCreate(self)
     self.sv_trackPosition = self.storageSave.track_position or 0
     self.sv_positionSaveTimer = 0
 
-    Utilities.loadCustomMusicTracks(self)
+    TrackManager.loadCustomMusicTracks(self)
 
     self.connectedElements = self.interactable:getChildren()
 
@@ -203,7 +213,6 @@ function CustomRadio.server_onCreate(self)
                 getState = function()
                     return {
                         track = self.sv_audioName,
-                        volume = self.sv_volumeLevel,
                         play_state = self.sv_playState,
                         play_speed = self.sv_playSpeed,
                         playlist = self.sv_playlist,
@@ -212,6 +221,14 @@ function CustomRadio.server_onCreate(self)
                         fm_mode = self.sv_fmMode,
                         fm_frequency = self.sv_fmFrequency
                     }
+                end,
+                -- publicData is server-only (get and set) - this only helps other
+                -- SERVER-side scripts read track metadata (Image/Duration/BeatData/...)
+                -- off this radio. It is NOT reachable from Speaker/BeatEmitter's
+                -- client_/remote_ code - those get BeatData pushed via the
+                -- "beatData" field in the remote_radio_controller broadcast instead.
+                getTrackInfo = function(trackName)
+                    return TrackManager.getTrackInfo(self, trackName)
                 end,
                 play = function()
                     self.sc_play = true
@@ -246,7 +263,7 @@ function CustomRadio:server_onFixedUpdate(dt)
         local speed = (self.sv_playSpeed and self.sv_playSpeed > 0) and self.sv_playSpeed or 1
         self.sv_trackPosition = (self.sv_trackPosition or 0) + dt * 1000 * speed
 
-        local info = Utilities.getTrackInfo(self, self.sv_audioName)
+        local info = TrackManager.getTrackInfo(self, self.sv_audioName)
         local duration = info.Duration or 0
         if duration > 0 and self.sv_trackPosition > duration then
             self.sv_trackPosition = duration
@@ -281,7 +298,6 @@ end
 
 local SETTING_FIELD = {
     track = "sv_audioName",
-    volume = "sv_volumeLevel",
     play_state = "sv_playState",
     play_speed = "sv_playSpeed",
     playlist = "sv_playlist",
@@ -307,9 +323,6 @@ function CustomRadio.sv_changeTrack(self, s)
         self.storage:save(self.storageSave)
     end
     self:sv_updateSetting("track", s, "cl_changeTrack")
-end
-function CustomRadio.sv_changeTrackVolume(self, s)
-    self:sv_updateSetting("volume", s, "cl_changeTrackVolume")
 end
 function CustomRadio.sv_changePlayState(self, s)
     self.storageSave.track_position = math.floor(self.sv_trackPosition or 0)
@@ -345,7 +358,6 @@ end
 function CustomRadio.sv_getRadioInfo(self, _, player)
     self.network:sendToClient(player, "cl_updateRadioInfo", {
         track = self.sv_audioName,
-        volume = self.sv_volumeLevel,
         playState = self.sv_playState,
         playSpeed = self.sv_playSpeed,
         playlist = self.sv_playlist,
@@ -362,8 +374,7 @@ end
 -- ─────────────────────────────────────────────
 
 function CustomRadio.client_onCreate(self)
-    self.cl_currentAudioName = nil
-    self.cl_currentAudioVolume = 1
+    self.cl_currentAudio = nil
     self.cl_playState = false
     self.cl_playSpeed = 1
     self.cl_currentPlaylist = "All Tracks"
@@ -395,8 +406,8 @@ function CustomRadio.client_onCreate(self)
 
     self.network:sendToServer("sv_getRadioInfo")
 
-    Utilities.checkCAE()
-    Utilities.loadCustomMusicTracks(self)
+    checkCAE()
+    TrackManager.loadCustomMusicTracks(self)
 
     if self.cl_pendingRadioInfo then
         self:applyRadioInfo(self.cl_pendingRadioInfo)
@@ -418,7 +429,6 @@ function CustomRadio:applyRadioInfo(data)
     self:cl_changeShuffle(data.shuffle or false)
     self:cl_changeTrack(data.track)
     self:cl_seekTo(data.position or 0)
-    self:cl_changeTrackVolume(data.volume)
     self:cl_changePlayState(data.playState)
     self:cl_changePlaySpeed(data.playSpeed)
     self:cl_setFmMode(data.fmMode or false)
@@ -432,7 +442,7 @@ end
 function CustomRadio.send_toSpeaker(self, fun, params)
     for _, element in ipairs(self.connectedElements) do
         local shape = element:getShape()
-        if shape and shape.uuid == sm.uuid.new("99ae2a73-b28d-4b7c-a558-104ed1b59b1d") then
+        if shape and SPEAKER_BROADCAST_UUIDS[tostring(shape.uuid)] then
             sm.event.sendToInteractable(element, fun, params)
         end
     end
@@ -443,21 +453,7 @@ end
 -- ─────────────────────────────────────────────
 
 function CustomRadio:retryCurrentTrack()
-    self.cl_trackStartRetries = (self.cl_trackStartRetries or 0) + 1
-
-    if self:isValidEffect() then
-        if self.cl_audio_effect:isPlaying() then
-            self.cl_audio_effect:stop()
-        end
-        self.cl_audio_effect:destroy()
-    end
-    self.cl_audio_effect = nil
-
-    if self.cl_currentAudioName and self.cl_currentAudioName ~= "" then
-        self.cl_audio_effect = sm.effect.createEffect(self.cl_currentAudioName, self.interactable)
-    end
-
-    self.cl_effectJustStarted = false
+    TrackManager.retryCurrentTrack(self)
 end
 
 function CustomRadio:onTrackEnded()
@@ -465,47 +461,16 @@ function CustomRadio:onTrackEnded()
         return
     end
 
-    if self.cl_repeatMode == REPEAT_TRACK then
-        if self:isValidEffect() then
-            if self.cl_audio_effect:isPlaying() then
-                self.cl_audio_effect:stop()
-            end
-            self.cl_audio_effect:destroy()
-            self:send_toSpeaker("remote_radio_controller_destroy", "")
-        end
-        self.cl_audio_effect = sm.effect.createEffect(self.cl_currentAudioName, self.interactable)
-        self.cl_effectJustStarted = true
-        self.cl_trackPosition = 0
-        self.cl_trackStartRetries = 0
+    local wasRepeatTrack = self.cl_repeatMode == REPEAT_TRACK
+
+    TrackManager.onTrackEnded(self, self:getActiveTracks(),
+        function(track) self:selectTrack(track) end,
+        function() self.network:sendToServer("sv_changePlayState", false) end,
+        function() self:send_toSpeaker("remote_radio_controller_destroy", "") end
+    )
+
+    if wasRepeatTrack then
         self:cl_updateTrackPositionGui()
-        return
-    end
-
-    if self.cl_shuffle then
-        local next = self:nextShuffleTrack()
-        if next then
-            self:selectTrack(next)
-        end
-        return
-    end
-
-    local activeTracks = self:getActiveTracks()
-    local idx = 0
-    for i, t in ipairs(activeTracks) do
-        if t == self.cl_currentAudioName then
-            idx = i
-            break
-        end
-    end
-
-    if idx >= #activeTracks then
-        if self.cl_repeatMode == REPEAT_PLAYLIST then
-            self:selectTrack(activeTracks[1])
-        else
-            self.network:sendToServer("sv_changePlayState", false)
-        end
-    else
-        self:selectTrack(activeTracks[idx + 1])
     end
 end
 
@@ -514,121 +479,21 @@ end
 -- ─────────────────────────────────────────────
 
 function CustomRadio:updateAudioEffect(play)
-    if play then
-        if self:hasRealTrack() then
-            if self:isValidEffect() and not self.cl_audio_effect:isPlaying() then
-                self.cl_audio_effect:start()
-                self.cl_effectJustStarted = true
-                self.cl_trackStartClock = self.cl_elapsedTime or 0
-                self.interactable:setPoseWeight(0, 1)
-
-                if self.cl_trackPosition and self.cl_trackPosition > 0 then
-                    self.cl_audio_effect:setParameter("CAE_Position", self.cl_trackPosition / 1000.0)
-                end
-            end
-        else
-            if self:isValidEffect() then
-                if self.cl_audio_effect:isPlaying() then
-                    self.cl_audio_effect:stop()
-                end
-                self.cl_audio_effect:destroy()
-                self.cl_audio_effect = nil
-            end
-            self.interactable:setPoseWeight(0, 0)
-        end
-    else
-        if self:isValidEffect() then
-            if self.cl_audio_effect:isPlaying() then
-                self.cl_audio_effect:stop()
-            end
-            self.interactable:setPoseWeight(0, 0)
-        end
-    end
+    TrackManager.updateAudioEffect(self, play)
 end
-
-
 
 function CustomRadio:updateFmAudio(shouldPlay, dt)
     local signal = self:getFMSignal()
 
-    if not signal then
-        if self:isValidEffect() and self.cl_audio_effect:isPlaying() then
-            self.cl_audio_effect:stop()
-        end
-        self.interactable:setPoseWeight(0, 0)
-        self.cl_fmCurrentTrack = nil
-        self.cl_fmTrackPosition = 0
-        self:send_toSpeaker("remote_radio_controller", {
-            currentAudioName = nil,
-            currentAudioVolume = self.cl_currentAudioVolume,
-            currentPlayState = false,
-            currentPosition = 0
-        })
-        return
-    end
-
-    local wasPlaying = self:isValidEffect() and self.cl_audio_effect:isPlaying()
-    local trackChanged = signal.track ~= self.cl_fmCurrentTrack
-
-    if trackChanged then
-        if self:isValidEffect() then
-            if self.cl_audio_effect:isPlaying() then
-                self.cl_audio_effect:stop()
-            end
-            self.cl_audio_effect:destroy()
-            self:send_toSpeaker("remote_radio_controller_destroy", "")
-        end
-        self.cl_audio_effect = nil
-        self.cl_fmCurrentTrack = signal.track
-        self.cl_fmTrackPosition = signal.position or 0
-
-        if signal.track and signal.track ~= "" then
-            self.cl_audio_effect = sm.effect.createEffect(signal.track, self.interactable)
-            self.cl_audio_effect:setParameter("CAE_Position", self.cl_fmTrackPosition / 1000.0)
-        end
-    end
-
-    local antennaPlaying = signal.playState
-    local actualPlay = shouldPlay and antennaPlaying
-
-    if actualPlay then
-        if self:isValidEffect() and not self.cl_audio_effect:isPlaying() then
-            self.cl_audio_effect:start()
-            self.interactable:setPoseWeight(0, 1)
-            self.cl_fmTrackPosition = signal.position or 0
-            self.cl_audio_effect:setParameter("CAE_Position", self.cl_fmTrackPosition / 1000.0)
-        end
-    else
-        if self:isValidEffect() and self.cl_audio_effect:isPlaying() then
-            self.cl_audio_effect:stop()
-        end
-        self.interactable:setPoseWeight(0, 0)
-    end
-
-    if actualPlay and not trackChanged and wasPlaying then
-        local speed = (signal.playSpeed and signal.playSpeed > 0) and signal.playSpeed or 1
-        self.cl_fmTrackPosition = (self.cl_fmTrackPosition or 0) + dt * 1000 * speed
-
-        local drift = math.abs((self.cl_fmTrackPosition or 0) - (signal.position or 0))
-        if drift > FM_DRIFT_THRESHOLD_MS then
-            self.cl_fmTrackPosition = signal.position or 0
-            if self:isValidEffect() then
-                self.cl_audio_effect:setParameter("CAE_Position", self.cl_fmTrackPosition / 1000.0)
-            end
-        end
-    end
-
-    if self:isValidEffect() then
-        self.cl_audio_effect:setParameter("CAE_Volume", self.cl_currentAudioVolume / 10.0)
-        local spd = signal.playSpeed or 1
-        self.cl_audio_effect:setParameter("CAE_Pitch", spd > 0 and spd or 0.5)
-    end
+    local actualPlay = TrackManager.updateFmAudio(self, signal, shouldPlay, dt, FM_DRIFT_THRESHOLD_MS, function()
+        self:send_toSpeaker("remote_radio_controller_destroy", "")
+    end)
 
     self:send_toSpeaker("remote_radio_controller", {
-        currentAudioName = signal.track,
-        currentAudioVolume = self.cl_currentAudioVolume,
-        currentPlayState = actualPlay,
-        currentPosition = self.cl_fmTrackPosition or 0
+        currentAudio = signal and signal.track or nil,
+        currentPlayState = actualPlay or false,
+        currentPosition = self.cl_fmTrackPosition or 0,
+        beatData = signal and signal.track and TrackManager.getTrackInfo(self, signal.track).BeatData or nil
     })
 end
 
@@ -688,14 +553,13 @@ function CustomRadio.client_onUpdate(self, dt)
     end
 
     self:send_toSpeaker("remote_radio_controller", {
-        currentAudioName = self.cl_currentAudioName,
-        currentAudioVolume = self.cl_currentAudioVolume,
+        currentAudio = self.cl_currentAudio,
         currentPlayState = shouldPlay,
-        currentPosition = self.cl_trackPosition or 0
+        currentPosition = self.cl_trackPosition or 0,
+        beatData = self:hasRealTrack() and TrackManager.getTrackInfo(self, self.cl_currentAudio).BeatData or nil
     })
 
     if self:isValidEffect() then
-        self.cl_audio_effect:setParameter("CAE_Volume", self.cl_currentAudioVolume / 10.0)
         self.cl_audio_effect:setParameter("CAE_Pitch", self.cl_playSpeed > 0 and self.cl_playSpeed or 0.5)
     end
 end
@@ -728,7 +592,7 @@ function CustomRadio:openGui()
         self:createGui()
     end
 
-    local info = Utilities.getTrackInfo(self, self.cl_currentAudioName)
+    local info = TrackManager.getTrackInfo(self, self.cl_currentAudio)
     local modPrefix = info.ModUUID and ("$CONTENT_" .. tostring(info.ModUUID)) or "$CONTENT_DATA"
 
     self.gui:setText("TrackName", info.Name)
@@ -776,7 +640,7 @@ function CustomRadio:cl_refreshFmGui()
 
         local signal = self:getFMSignal()
         if signal and signal.track then
-            local info = Utilities.getTrackInfo(self, signal.track)
+            local info = TrackManager.getTrackInfo(self, signal.track)
             local modPrefix = info.ModUUID and ("$CONTENT_" .. tostring(info.ModUUID)) or "$CONTENT_DATA"
 
             self.gui:setText("TrackName", info.Name)
@@ -804,7 +668,6 @@ function CustomRadio:createGui()
 
     self.gui:setIconImage("Icon", self.shape.uuid)
 
-    self.gui:createHorizontalSlider("VolumeSlider", 11, self.cl_currentAudioVolume * 10, "client_onVolumeSliderMoved")
     self.gui:createHorizontalSlider("SeekBar", 1000, 0, "client_onSeekBarMoved")
 
     self.gui:setButtonCallback("PlayerButton", "onSetPlayState")
@@ -859,14 +722,14 @@ function CustomRadio:cl_refreshTrackList()
         self.cl_currentPageTracks[slot] = trackKey
 
         if trackKey then
-            local info = Utilities.getTrackInfo(self, trackKey)
+            local info = TrackManager.getTrackInfo(self, trackKey)
             local modPrefix = info.ModUUID and ("$CONTENT_" .. tostring(info.ModUUID)) or "$CONTENT_DATA"
 
             self.gui:setVisible("TrackSlot_" .. slot, true)
             self.gui:setText("TrackName_" .. slot, info.Name)
             self.gui:setText("TrackAuthor_" .. slot, info.Author)
             self.gui:setImage("TrackImage_" .. slot, modPrefix .. "/" .. info.Image)
-            self.gui:setButtonState("TrackSlot_" .. slot, trackKey == self.cl_currentAudioName)
+            self.gui:setButtonState("TrackSlot_" .. slot, trackKey == self.cl_currentAudio)
         else
             self.gui:setVisible("TrackSlot_" .. slot, false)
             self.gui:setButtonState("TrackSlot_" .. slot, false)
@@ -919,8 +782,8 @@ end
 -- ─────────────────────────────────────────────
 
 function CustomRadio:cl_refreshPlaylistList()
-    local names = self.playlistNames or {}
-    local totalPages = math.max(1, math.ceil(#names / PLAYLIST_SLOTS_PER_PAGE))
+    local playlists = TrackManager.getPlaylists(self)
+    local totalPages = math.max(1, math.ceil(#playlists / PLAYLIST_SLOTS_PER_PAGE))
 
     if self.cl_playlistPage > totalPages - 1 then
         self.cl_playlistPage = totalPages - 1
@@ -933,18 +796,17 @@ function CustomRadio:cl_refreshPlaylistList()
     self.cl_currentPagePlaylists = {}
 
     for slot = 1, PLAYLIST_SLOTS_PER_PAGE do
-        local playlistName = names[start + slot - 1]
-        self.cl_currentPagePlaylists[slot] = playlistName
+        local info = playlists[start + slot - 1]
+        self.cl_currentPagePlaylists[slot] = info and info.Key
 
-        if playlistName then
-            local info = Utilities.getPlaylistInfo(self, playlistName)
+        if info then
             local modPrefix = info.ModUUID and ("$CONTENT_" .. tostring(info.ModUUID)) or "$CONTENT_DATA"
 
             self.gui:setVisible("PlaylistSlot_" .. slot, true)
             self.gui:setText("PlaylistName_" .. slot, info.Name)
             self.gui:setText("PlaylistAuthor_" .. slot, info.Author)
             self.gui:setImage("PlaylistImage_" .. slot, modPrefix .. "/" .. info.Image)
-            self.gui:setButtonState("PlaylistSlot_" .. slot, playlistName == self.cl_currentPlaylist)
+            self.gui:setButtonState("PlaylistSlot_" .. slot, info.Key == self.cl_currentPlaylist)
         else
             self.gui:setVisible("PlaylistSlot_" .. slot, false)
             self.gui:setButtonState("PlaylistSlot_" .. slot, false)
@@ -993,13 +855,6 @@ function CustomRadio:onPlaylistPageDown()
     self:cl_refreshPlaylistList()
 end
 
-function CustomRadio.client_onVolumeSliderMoved(self, value)
-    self.network:sendToServer("sv_changeTrackVolume", value / 10.0)
-    if sm.exists(self.gui) then
-        self.gui:setImage("VolumeIcon", value > 0 and VOLUME_ON_ICON or VOLUME_OFF_ICON)
-    end
-end
-
 function CustomRadio.client_onSpeedSliderMoved(self, value)
     if self.cl_fmMode then
         return
@@ -1032,17 +887,12 @@ function CustomRadio:onToggleFmMode()
 
     if not next then
         self.cl_fmCurrentTrack = nil
-        if self:isValidEffect() then
-            if self.cl_audio_effect:isPlaying() then
-                self.cl_audio_effect:stop()
-            end
-            self.cl_audio_effect:destroy()
+        local hadEffect = self:isValidEffect()
+        TrackManager.destroyEffect(self)
+        if hadEffect then
             self:send_toSpeaker("remote_radio_controller_destroy", "")
         end
-        self.cl_audio_effect = nil
-        if self.cl_currentAudioName and self.cl_currentAudioName ~= "" then
-            self.cl_audio_effect = sm.effect.createEffect(self.cl_currentAudioName, self.interactable)
-        end
+        TrackManager.createEffect(self, self.cl_currentAudio)
     end
 
     if sm.exists(self.gui) then
@@ -1083,32 +933,18 @@ function CustomRadio.cl_changeTrack(self, newTrack)
     if self.cl_fmMode then
         return
     end
-    if self.cl_currentAudioName == newTrack then
-        return
-    end
     if newTrack == "" then
         return
     end
 
-    if self:isValidEffect() then
-        if self.cl_audio_effect:isPlaying() then
-            self.cl_audio_effect:stop()
-        end
-        self.cl_audio_effect:destroy()
+    local changed = TrackManager.changeTrack(self, newTrack, function()
         self:send_toSpeaker("remote_radio_controller_destroy", "")
-    end
-    self.cl_audio_effect = nil
-    self.cl_effectJustStarted = false
-    self.cl_currentAudioName = newTrack
-
-    if newTrack ~= nil and newTrack ~= "" then
-        self.cl_audio_effect = sm.effect.createEffect(newTrack, self.interactable)
+    end)
+    if not changed then
+        return
     end
 
-    local info = Utilities.getTrackInfo(self, newTrack)
-    self.cl_trackDuration = info.Duration or 0
-    self.cl_trackPosition = 0
-    self.cl_trackStartRetries = 0
+    local info = TrackManager.getTrackInfo(self, newTrack)
 
     if sm.exists(self.gui) then
         local modPrefix = info.ModUUID and ("$CONTENT_" .. tostring(info.ModUUID)) or "$CONTENT_DATA"
@@ -1120,18 +956,6 @@ function CustomRadio.cl_changeTrack(self, newTrack)
         self:cl_refreshTrackList()
         self:cl_updateTrackPositionGui()
     end
-end
-
-function CustomRadio.cl_changeTrackVolume(self, newVolume)
-    self.cl_currentAudioVolume = newVolume or 1
-
-    if self:isValidEffect() then
-        self.cl_audio_effect:setParameter("CAE_Volume", self.cl_currentAudioVolume / 10.0)
-        local positionMs = self.cl_fmMode and (self.cl_fmTrackPosition or 0) or (self.cl_trackPosition or 0)
-        self.cl_audio_effect:setParameter("CAE_Position", positionMs / 1000.0)
-    end
-
-    self:send_toSpeaker("remote_radio_controller_volume", self.cl_currentAudioVolume)
 end
 
 function CustomRadio.cl_changePlaySpeed(self, newSpeed)
@@ -1202,7 +1026,7 @@ function CustomRadio:cl_updateTrackPositionGui()
         self.gui:setVisible("SeekBar", true)
     end
 
-    self.gui:setText("TrackTimeLabel", Utilities.formatTime(self.cl_trackPosition or 0) .. " / " .. Utilities.formatTime(duration))
+    self.gui:setText("TrackTimeLabel", TrackManager.formatTime(self.cl_trackPosition or 0) .. " / " .. TrackManager.formatTime(duration))
 
     local sinceUserInput = (self.cl_elapsedTime or 0) - (self.cl_lastUserSeekAt or -math.huge)
     if sinceUserInput < SEEK_SYNC_COOLDOWN then
@@ -1280,20 +1104,20 @@ function CustomRadio:onSetPlayState()
         local activeTracks = self:getActiveTracks()
         local trackInPlaylist = false
         for _, t in ipairs(activeTracks) do
-            if t == self.cl_currentAudioName then
+            if t == self.cl_currentAudio then
                 trackInPlaylist = true
                 break
             end
         end
 
-        if self.cl_currentAudioName == nil or not self:isValidEffect() or not trackInPlaylist then
+        if self.cl_currentAudio == nil or not self:isValidEffect() or not trackInPlaylist then
             if self.cl_shuffle then
                 local next = self:nextShuffleTrack()
                 if next then
                     self:selectTrack(next)
                 end
             else
-                Utilities.selectRandomTrack(self, function(track)
+                TrackManager.selectRandomTrack(self, function(track)
                     self:selectTrack(track)
                 end)
             end
@@ -1307,7 +1131,7 @@ function CustomRadio:onNextSound()
     if self.cl_fmMode then
         return
     end
-    Utilities.changeSound(self, 1, self:getActiveTracks(), function(track)
+    TrackManager.changeSound(self, 1, self:getActiveTracks(), function(track)
         self:selectTrack(track)
     end)
 end
@@ -1316,7 +1140,7 @@ function CustomRadio:onBackSound()
     if self.cl_fmMode then
         return
     end
-    Utilities.changeSound(self, -1, self:getActiveTracks(), function(track)
+    TrackManager.changeSound(self, -1, self:getActiveTracks(), function(track)
         self:selectTrack(track)
     end)
 end
@@ -1325,7 +1149,7 @@ function CustomRadio:onRandomSound()
     if self.cl_fmMode then
         return
     end
-    Utilities.selectRandomTrack(self, function(track)
+    TrackManager.selectRandomTrack(self, function(track)
         self:selectTrack(track)
     end)
 end

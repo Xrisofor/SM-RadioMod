@@ -96,3 +96,51 @@ end
 function GuiTest.cl_onNextClick( self, _ )
     GuiManager.cl_onNextClick( self )
 end
+
+function GuiTest.cl_onShuffleClick( self, _ )
+    GuiManager.cl_onShuffleClick( self )
+end
+
+function GuiTest.cl_onRepeatClick( self, _ )
+    GuiManager.cl_onRepeatClick( self )
+end
+
+function GuiTest.cl_onFmClick( self, _ )
+    GuiManager.cl_onFmClick( self )
+end
+
+function GuiTest.cl_onHorizontalSliderHandlePressed( self, name, x, y, buttonId )
+    GuiManager.cl_onHorizontalSliderHandlePressed( self, name, x, y, buttonId )
+end
+
+function GuiTest.cl_onHorizontalSliderHandleReleased( self, name, x, y, buttonId )
+    GuiManager.cl_onHorizontalSliderHandleReleased( self, name, x, y, buttonId )
+end
+
+function GuiTest.cl_onHorizontalSliderHandleDrag( self, name, x, y, buttonId )
+    GuiManager.cl_onHorizontalSliderHandleDrag( self, name, x, y, buttonId )
+end
+
+function GuiTest.sv_seekTrack( self, positionMs )
+    GuiManager.sv_seekTrack( self, positionMs )
+end
+
+function GuiTest.cl_seekTrack( self, positionMs )
+    GuiManager.cl_seekTrack( self, positionMs )
+end
+
+function GuiTest.sv_changeShuffle( self, state )
+    GuiManager.sv_changeShuffle( self, state )
+end
+
+function GuiTest.cl_changeShuffle( self, state )
+    GuiManager.cl_changeShuffle( self, state )
+end
+
+function GuiTest.sv_changeRepeatMode( self, mode )
+    GuiManager.sv_changeRepeatMode( self, mode )
+end
+
+function GuiTest.cl_changeRepeatMode( self, mode )
+    GuiManager.cl_changeRepeatMode( self, mode )
+end

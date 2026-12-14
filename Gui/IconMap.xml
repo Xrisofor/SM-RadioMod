@@ -23,8 +23,17 @@
             <Index name="30165326-52c4-4faa-b76f-b12fc5f19efb">
                 <Frame point="0 96"/>
             </Index>
-            <Index name="a287092e-06c4-4dcf-8166-2224c251f47c">
+            <Index name="4ac9c7bb-ec7f-4dbd-8efa-9a45e827ee4d">
                 <Frame point="96 96"/>
+            </Index>
+            <Index name="85f02f24-6fb3-49e8-9ebd-0c3b41f050e4">
+                <Frame point="192 96"/>
+            </Index>
+            <Index name="9be1c109-180a-480b-bc60-81ef99ba9284">
+                <Frame point="288 96"/>
+            </Index>
+            <Index name="a287092e-06c4-4dcf-8166-2224c251f47c">
+                <Frame point="384 96"/>
             </Index>
         </Group>
     </Resource>

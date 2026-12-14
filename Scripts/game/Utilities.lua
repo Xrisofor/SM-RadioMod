@@ -14,7 +14,7 @@ function checkCAE()
 end
 
 function getModUUID()
-    return sm.json.open("$CONTENT_DATA/description.json").localId
+    return sm.json.open( "$CONTENT_DATA/description.json" ).localId
 end
 
 function getContentPath()

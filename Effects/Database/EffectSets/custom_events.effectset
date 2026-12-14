@@ -3,23 +3,18 @@
    The commented block is an example, you can use it to create subsequent tracks.
    Прокомментированный блок является примером, вы можете использовать его для создания последующих треков.
 
-   "Kamazz - I'm alive (RU)" : {
-      "parameterList": {
-         "CAE_Volume": 1.0,
-         "CAE_Position": 0.0
-      },
+   "Example - My Sound" : {
       "effectList" : [
          {
-            "name" : "Russian_Kamazz_I_Alive",
-            "type" : "audio",
-            "parameters": [ "CAE_Volume", "CAE_Position" ]
+            "name" : "event:/tools/radios/radioreciever", // Must match a name in FMOD
+            "type" : "audio"
          }
       ],
       "radioMod": {
-         "Name": "I'm alive",
-         "Author": "Kamazz",
-         "Image": "Gui/Icons/phonk_playlist_one_radio.jpeg",
-         "Duration": 22
+         "Name": "Example",
+         "Author": "You", // Artist or creator // Display name of the track
+         "Image": "Gui/Icons/phonk_playlist_one_radio.jpeg", // The path to the cover is relative to the folder with the mod
+         "Duration": 242040 // Track duration, IN MILLISECONDS - used for the progress bar / seeking
       }
    } */
 }

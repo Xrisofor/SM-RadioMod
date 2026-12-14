@@ -12,10 +12,10 @@
 					"NeedMouse" : false,
 					"Skin" : "ImageBox",
 					"Type" : "ImageBox",
-					"height" : 60,
-					"width" : 60,
-					"x" : 8,
-					"y" : 8
+					"height" : 55,
+					"width" : 55,
+					"x" : 10,
+					"y" : 10
 				},
 				{
 					"Caption" : "Name",
@@ -25,11 +25,12 @@
 					"NeedKey" : false,
 					"NeedMouse" : false,
 					"Skin" : "TextBox",
+					"TextColour" : "1 1 1 1",
 					"Type" : "TextBox",
 					"height" : 20,
-					"width" : 305,
+					"width" : 288,
 					"x" : 75,
-					"y" : 15
+					"y" : 12
 				},
 				{
 					"Caption" : "Author",
@@ -39,11 +40,12 @@
 					"NeedKey" : false,
 					"NeedMouse" : false,
 					"Skin" : "TextBox",
+					"TextColour" : "0.68 0.68 0.72 1",
 					"Type" : "TextBox",
-					"height" : 15,
-					"width" : 305,
+					"height" : 16,
+					"width" : 288,
 					"x" : 75,
-					"y" : 34
+					"y" : 32
 				},
 				{
 					"Caption" : "0 min",
@@ -53,9 +55,10 @@
 					"NeedKey" : false,
 					"NeedMouse" : false,
 					"Skin" : "TextBox",
+					"TextColour" : "1 0.803922 0.247059 1",
 					"Type" : "TextBox",
 					"height" : 15,
-					"width" : 305,
+					"width" : 288,
 					"x" : 75,
 					"y" : 50
 				}
@@ -69,7 +72,7 @@
 			"Type" : "Button",
 			"height" : 75,
 			"onClick" : "cl_onTrackClick",
-			"width" : 375,
+			"width" : 376,
 			"x" : 0,
 			"y" : 0
 		}
@@ -81,7 +84,7 @@
 	"Skin" : "PanelEmpty",
 	"Type" : "Widget",
 	"height" : 75.0,
-	"width" : 375.0,
+	"width" : 376.0,
 	"x" : 0.0,
 	"y" : 0.0
 }

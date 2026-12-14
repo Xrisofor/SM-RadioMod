@@ -5,10 +5,6 @@
       "showInEditor": true
     },
     {
-      "path": "$CONTENT_DATA/Effects/Database/EffectSets/events.effectset",
-      "showInEditor": true
-    },
-    {
       "path": "$CONTENT_DATA/Effects/Database/EffectSets/custom_events.effectset",
       "showInEditor": true
     }

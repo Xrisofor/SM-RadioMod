@@ -1,16 +1,24 @@
 dofile( "$CONTENT_DATA/Scripts/game/managers/CustomGridScrollView.lua" )
+dofile( "$CONTENT_DATA/Scripts/game/managers/CustomHorizontalSlider.lua" )
 
 GuiManager = class()
 
 local GUI_JSON = dofile( "$CONTENT_DATA/Gui/JsonGui/Scrapify.gui" )
 ReplaceSubLayouts( GUI_JSON )
+local Icon = FindWidget( GUI_JSON, "Icon" )
 local SubTitle = FindWidget( GUI_JSON, "SubTitle" )
 
 local PLAY_ICON = "Gui/Layouts/play-circle.png"
 local PAUSE_ICON = "Gui/Layouts/stop-circle.png"
 
+local REPEAT_ICON = "Gui/Layouts/repeat.png"
+local REPEAT_TRACK_ICON = "Gui/Layouts/repeat-1.png"
+
 local MIN_PLAY_TIME_BEFORE_DONE = 0.3
 local MAX_TRACK_START_RETRIES = 6
+
+local PROGRESS_SLIDER_RESOLUTION = 1000
+local SEEK_SYNC_COOLDOWN = 0.6
 
 local PlaybackControls = {
     Track = {
@@ -18,8 +26,20 @@ local PlaybackControls = {
         Name = FindWidget( GUI_JSON, "TrackName" ),
         Author = FindWidget( GUI_JSON, "TrackAuthor" ),
     },
-    Play = FindWidget( GUI_JSON, "PlayIcon" ),
+    Play = {
+        Button = FindWidget( GUI_JSON, "PlayButton" ),
+        Icon = FindWidget( GUI_JSON, "PlayIcon" ),
+    },
+    Shuffle = {
+        Button = FindWidget( GUI_JSON, "ShuffleButton" ),
+        -- Icon = FindWidget( GUI_JSON, "ShuffleIcon" ),
+    },
+    Repeat = {
+        Button = FindWidget( GUI_JSON, "RepeatButton" ),
+        Icon = FindWidget( GUI_JSON, "RepeatIcon" ),
+    },
     Progress = {
+        Control = FindWidget( GUI_JSON, "Progress Control" ),
         Handle = FindWidget( GUI_JSON, "Handle" ),
         Time = FindWidget( GUI_JSON, "Progress Time" ),
     }
@@ -45,9 +65,28 @@ local PlaylistItem = {
     Duration = FindWidget( PLAYLIST_JSON, "Duration" )
 }
 
+local function sliderPositionToTime( self, position )
+    local duration = self.cl_trackDuration or 0
+    if duration <= 0 then return 0 end
+
+    local fraction = ( position - 1 ) / ( PROGRESS_SLIDER_RESOLUTION - 1 )
+    return clamp( fraction, 0, 1 ) * duration
+end
+
+local function timeToSliderPosition( self, time )
+    local duration = self.cl_trackDuration or 0
+    if duration <= 0 then return 1 end
+
+    local fraction = clamp( ( time or 0 ) / duration, 0, 1 )
+    return round( fraction * ( PROGRESS_SLIDER_RESOLUTION - 1 ) ) + 1
+end
+
 function GuiManager.cl_onCreate( self )
     self.cl_jsonGui = nil
     self.cl_gridViews = {}
+    self.cl_progressSlider = nil
+    self.cl_seeking = false
+    self.cl_lastUserSeekAt = -math.huge
 end
 
 local function createGridScrollView( self, name, guiJson, holderName, gridItemSize, scrollStrength )
@@ -80,6 +119,23 @@ function GuiManager.refreshPlaylistGrid( self )
     playlistGrid:resetScroll()
 
     local playlists = TrackManager.getPlaylists( self )
+
+    local count = #playlists
+    local viewHeight = playlistGrid.widgets.scrollView.height -- 324
+    local cardHeight = 75
+    local minGap = 6
+    local maxGap = 24
+    local itemHeight = cardHeight + minGap
+   
+    if count > 1 and ( count * itemHeight ) <= viewHeight then
+        local freeSpace = viewHeight - ( count * cardHeight )
+        local gap = clamp( math.floor( freeSpace / count ), minGap, maxGap )
+        itemHeight = cardHeight + gap
+    end
+
+    playlistGrid:setGridItemSize( 270, itemHeight )
+    playlistGrid:setScrollStrength( 1 )
+    
     for index, playlist in ipairs( playlists ) do
         local itemModPrefix = playlist.ModUUID and ("$CONTENT_" .. tostring(playlist.ModUUID)) or getContentPath()
 
@@ -121,9 +177,11 @@ function GuiManager.refreshTrackGrid( self, filterQuery )
 
         if matches then
             local itemModPrefix = trackInfo.ModUUID and ("$CONTENT_" .. tostring(trackInfo.ModUUID)) or getContentPath()
+            local isSelected = ( trackKey == self.cl_currentAudio )
 
             TrackItem.Button.Name = "Button_" .. index
-            
+            TrackItem.Button.StateSelected = isSelected
+
             TrackItem.Name.Caption = name
             TrackItem.Author.Caption = author
             TrackItem.Duration.Caption = ( ( trackInfo.Duration or 0 ) > 0 ) and TrackManager.formatTime( trackInfo.Duration ) or "N/A"
@@ -148,7 +206,19 @@ end
 
 function GuiManager.refreshPlayIcon( self )
     local iconPath = self.cl_playState and PAUSE_ICON or PLAY_ICON
-    PlaybackControls.Play.ImageTexture = getContentPath() .. "/" .. iconPath
+    PlaybackControls.Play.Icon.ImageTexture = getContentPath() .. "/" .. iconPath
+    PlaybackControls.Play.Button.StateSelected = self.cl_playState and true or false
+end
+
+function GuiManager.refreshShuffleIcon( self )
+    PlaybackControls.Shuffle.Button.StateSelected = self.cl_shuffle and true or false
+    -- TODO: тут иконка (Shuffle on/off)
+end
+
+function GuiManager.refreshRepeatIcon( self )
+    local iconPath = self.cl_repeatMode and REPEAT_ICON or PLAY_ICON
+    PlaybackControls.Repeat.Icon.ImageTexture = getContentPath() .. "/" .. iconPath
+    PlaybackControls.Repeat.Button.StateSelected = TrackManager.repeatModeState( self.cl_repeatMode )
 end
 
 function GuiManager.refreshTrackProgress( self )
@@ -158,11 +228,35 @@ function GuiManager.refreshTrackProgress( self )
     if not hasDuration then
         PlaybackControls.Progress.Time.Caption = "Seeking unavailable"
         PlaybackControls.Progress.Handle.Visible = false
+        if self.cl_progressSlider and self.cl_progressSlider.widgets.progress then
+            self.cl_progressSlider.widgets.progress.Visible = false
+        end
         return
     end
 
     PlaybackControls.Progress.Handle.Visible = true
+    if self.cl_progressSlider and self.cl_progressSlider.widgets.progress then
+        self.cl_progressSlider.widgets.progress.Visible = true
+    end
+
+    if self.cl_seeking then
+        if self.cl_progressSlider then
+            local targetTime = sliderPositionToTime( self, self.cl_progressSlider:getSliderPosition() )
+            PlaybackControls.Progress.Time.Caption = TrackManager.formatTime( targetTime ) .. " / " .. TrackManager.formatTime( duration )
+        end
+        return
+    end
+
+    local sinceUserInput = ( self.cl_elapsedTime or 0 ) - ( self.cl_lastUserSeekAt or -math.huge )
+    if sinceUserInput < SEEK_SYNC_COOLDOWN then
+        return
+    end
+
     PlaybackControls.Progress.Time.Caption = TrackManager.formatTime( self.cl_trackPosition or 0 ) .. " / " .. TrackManager.formatTime( duration )
+
+    if self.cl_progressSlider then
+        self.cl_progressSlider:setSliderPosition( timeToSliderPosition( self, self.cl_trackPosition or 0 ) )
+    end
 end
 
 function GuiManager.getActiveTracks( self )
@@ -197,7 +291,7 @@ function GuiManager.cl_onInteract( self, char, state )
         "Playlist",
         GUI_JSON,
         "Playlist Holder",
-        { width = 270, height = 75 },
+        { width = 270, height = 81 },
         1
     )
 
@@ -206,17 +300,30 @@ function GuiManager.cl_onInteract( self, char, state )
         "Track",
         GUI_JSON,
         "Track Holder",
-        { width = 375, height = 75 },
+        { width = 386, height = 81 },
         1
     )
 
+    self.cl_seeking = false
+    self.cl_progressSlider = CustomHorizontalSlider()
+    self.cl_progressSlider:setup( PlaybackControls.Progress.Control, false, false )
+    self.cl_progressSlider:setSliderRange( PROGRESS_SLIDER_RESOLUTION )
+    self.cl_progressSlider:setSliderPosition( timeToSliderPosition( self, self.cl_trackPosition or 0 ) )
+
     GuiManager.refreshPlaybackGui( self )
     GuiManager.refreshPlayIcon( self )
+    GuiManager.refreshShuffleIcon( self )
+    GuiManager.refreshRepeatIcon( self )
     GuiManager.refreshTrackProgress( self )
     GuiManager.refreshPlaylistGrid( self )
     GuiManager.refreshTrackGrid( self, "" )
 
     SubTitle.Caption = ( ( self.maxChildCount or 0 ) > 0 ) and ( #self.interactable:getChildren() .. " / " .. self.maxChildCount ) or "Music is always nearby"
+    
+    local resource, group, name, _, type = sm.gui.getItemIconFromUuid( self.shape.uuid )
+    Icon.ImageResource = resource
+    Icon.ImageGroup = group
+    Icon.ImageName = name
 
     self.cl_jsonGui:render( GUI_JSON )
 end
@@ -270,6 +377,9 @@ function GuiManager.cl_onDestroy( self )
         self.cl_jsonGui = nil
     end
     self.cl_gridViews = {}
+    self.cl_progressSlider = nil
+    self.cl_seeking = false
+    self.cl_lastUserSeekAt = -math.huge
 end
 
 function GuiManager.cl_onClose( self )
@@ -278,6 +388,9 @@ function GuiManager.cl_onClose( self )
         self.cl_jsonGui = nil
     end
     self.cl_gridViews = {}
+    self.cl_progressSlider = nil
+    self.cl_seeking = false
+    self.cl_lastUserSeekAt = -math.huge
 end
 
 function GuiManager.cl_onTrackScroll( self, _, scrollValue )
@@ -417,6 +530,100 @@ function GuiManager.cl_onPlayClick( self )
     GuiManager.refreshPlayIcon( self )
 end
 
+function GuiManager.cl_onShuffleClick( self )
+    TrackManager.toggleShuffle( self, GuiManager.getActiveTracks( self ) )
+
+    self.network:sendToServer( "sv_changeShuffle", self.cl_shuffle )
+
+    GuiManager.refreshShuffleIcon( self )
+end
+
+function GuiManager.cl_onRepeatClick( self )
+    TrackManager.cycleRepeatMode( self )
+
+    self.network:sendToServer( "sv_changeRepeatMode", self.cl_repeatMode )
+
+    GuiManager.refreshRepeatIcon( self )
+end
+
+function GuiManager.cl_changeShuffle( self, state )
+    TrackManager.setShuffle( self, state, GuiManager.getActiveTracks( self ) )
+
+    GuiManager.refreshShuffleIcon( self )
+end
+
+function GuiManager.cl_changeRepeatMode( self, mode )
+    TrackManager.setRepeatMode( self, mode )
+
+    GuiManager.refreshRepeatIcon( self )
+end
+
+function GuiManager.cl_onFmClick( self, mode )
+    return -- TODO: FM mode is not implemented yet
+end
+
+function GuiManager.cl_onHorizontalSliderHandlePressed( self, _, x, y, buttonId )
+    if not self.cl_progressSlider or not self.cl_jsonGui or ( self.cl_trackDuration or 0 ) <= 0 then
+        return
+    end
+
+    self.cl_seeking = true
+    self.cl_lastUserSeekAt = self.cl_elapsedTime or 0
+    self.cl_progressSlider:eventHandlePressed( self.cl_jsonGui, x, buttonId )
+end
+
+function GuiManager.cl_onHorizontalSliderHandleDrag( self, _, x, y, buttonId )
+    if not self.cl_progressSlider or not self.cl_jsonGui or not self.cl_seeking then
+        return
+    end
+
+    self.cl_progressSlider:eventHandleDrag( self.cl_jsonGui, x, buttonId )
+    self.cl_lastUserSeekAt = self.cl_elapsedTime or 0
+
+    local targetTime = sliderPositionToTime( self, self.cl_progressSlider:getSliderPosition() )
+    GuiManager.seekToTime( self, targetTime )
+end
+
+function GuiManager.cl_onHorizontalSliderHandleReleased( self, _, x, y, buttonId )
+    if not self.cl_progressSlider or not self.cl_jsonGui or not self.cl_seeking then
+        return
+    end
+
+    self.cl_progressSlider:eventHandleReleased( self.cl_jsonGui, x, buttonId )
+    self.cl_lastUserSeekAt = self.cl_elapsedTime or 0
+
+    local targetTime = sliderPositionToTime( self, self.cl_progressSlider:getSliderPosition() )
+    GuiManager.seekToTime( self, targetTime )
+
+    self.cl_seeking = false
+end
+ 
+function GuiManager.seekToTime( self, time )
+    TrackManager.seekTo( self, time )
+ 
+    self.network:sendToServer( "sv_seekTrack", self.cl_trackPosition )
+ 
+    GuiManager.refreshTrackProgress( self )
+end
+ 
+function GuiManager.cl_seekTrack( self, positionMs )
+    TrackManager.seekTo( self, positionMs )
+ 
+    GuiManager.refreshTrackProgress( self )
+end
+
+function GuiManager.sv_seekTrack( self, positionMs )
+    TrackManager.sv_seekTrack( self, positionMs )
+end
+ 
+function GuiManager.sv_changeShuffle( self, state )
+    TrackManager.sv_changeShuffle( self, state )
+end
+ 
+function GuiManager.sv_changeRepeatMode( self, mode )
+    TrackManager.sv_changeRepeatMode( self, mode )
+end
+ 
 function GuiManager.cl_onBackClick( self )
     TrackManager.changeSound( self, -1, GuiManager.getActiveTracks( self ), function( track )
         GuiManager.selectTrack( self, track )

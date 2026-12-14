@@ -262,7 +262,7 @@
 					</Widget>
 				</Widget>
 			</Widget>
-			<Widget type="Widget" skin="PanelEmpty" name="TrackPanel" position="35 720 390 85">
+			<Widget type="Widget" skin="PanelEmpty" name="TrackPanel" position="25 720 400 85">
 				<Widget type="ImageBox" skin="ImageBox" name="TrackImage" position="0 0 85 85" />
 				<Widget type="TextBox" skin="TextBox" name="TrackName" position="95 0 295 45">
 					<Property key="Caption" value="Name" />
@@ -416,7 +416,7 @@
 				<Property key="TextAlign" value="Center" />
 				<Property key="Caption" value="FM" />
 			</Widget>
-			<Widget type="TextBox" skin="TextBox" name="TrackTimeLabel" position="0 658 1759 28">
+			<Widget type="TextBox" skin="TextBox" name="TrackTimeLabel" position="40 670 1695 40">
 				<Property key="Caption" value="0:00 / 0:00" />
 				<Property key="FontName" value="SM_Button" />
 				<Property key="TextAlign" value="Center" />

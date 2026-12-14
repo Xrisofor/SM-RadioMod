@@ -2,7 +2,7 @@
    "Scrap Mechanic - Radio" : {
       "effectList" : [
          {
-            "name" : "event:/tools/radio",
+            "name" : "event:/tools/radios/radioreciever",
             "type" : "audio"
          }
       ],
@@ -34,6 +34,20 @@
       ],
       "radioMod": {
          "Name": "Elevator",
+         "Author": "Scrap Mechanic",
+         "Image": "Gui/Icons/default_image.png",
+         "BeatData": "$CONTENT_DATA/Audio/BeatData/phonk_playlist_one_radio_data.json"
+      }
+   },
+   "Scrap Mechanic - Boombox" : {
+      "effectList" : [
+         {
+            "name" : "event:/tools/radios/boomboxreciever",
+            "type" : "audio"
+         }
+      ],
+      "radioMod": {
+         "Name": "Boombox",
          "Author": "Scrap Mechanic",
          "Image": "Gui/Icons/default_image.png"
       }
