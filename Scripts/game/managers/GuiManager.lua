@@ -20,6 +20,8 @@ local MAX_TRACK_START_RETRIES = 6
 local PROGRESS_SLIDER_RESOLUTION = 1000
 local SEEK_SYNC_COOLDOWN = 0.6
 
+local PARENT_GATE_UUID = sm.uuid.new( "3f7a7d81-e33a-4a73-91b7-7f9f20d8489d" )
+
 local PlaybackControls = {
     Track = {
         Image = FindWidget( GUI_JSON, "TrackImage" ),
@@ -32,7 +34,6 @@ local PlaybackControls = {
     },
     Shuffle = {
         Button = FindWidget( GUI_JSON, "ShuffleButton" ),
-        -- Icon = FindWidget( GUI_JSON, "ShuffleIcon" ),
     },
     Repeat = {
         Button = FindWidget( GUI_JSON, "RepeatButton" ),
@@ -81,6 +82,38 @@ local function timeToSliderPosition( self, time )
     return round( fraction * ( PROGRESS_SLIDER_RESOLUTION - 1 ) ) + 1
 end
 
+local function getShouldPlay( self )
+    local parent = self.interactable and self.interactable:getSingleParent()
+    if not parent then
+        return self.cl_playState and true or false
+    end
+
+    local shape = parent:getShape()
+    local active
+    if shape and shape.uuid == PARENT_GATE_UUID then
+        active = parent.active
+    else
+        active = ( parent:getType() == "scripted" ) and true or parent.active
+    end
+
+    return ( active and self.cl_playState ) and true or false
+end
+
+local function hasSpeakersSupport( self )
+    return SpeakerManager ~= nil and ( self.maxChildCount or 0 ) > 0
+end
+
+local function sendTrackToSigns( self, text )
+    if SignManager == nil or not self.shape then
+        return
+    end
+    local colors = SignManager.cl_getSignsColors( self )
+    self.network:sendToServer( "sv_updateSigns", {
+        text = text or "",
+        colors = colors
+    } )
+end
+
 function GuiManager.cl_onCreate( self )
     self.cl_jsonGui = nil
     self.cl_gridViews = {}
@@ -121,7 +154,7 @@ function GuiManager.refreshPlaylistGrid( self )
     local playlists = TrackManager.getPlaylists( self )
 
     local count = #playlists
-    local viewHeight = playlistGrid.widgets.scrollView.height -- 324
+    local viewHeight = playlistGrid.widgets.scrollView.height
     local cardHeight = 75
     local minGap = 6
     local maxGap = 24
@@ -212,11 +245,10 @@ end
 
 function GuiManager.refreshShuffleIcon( self )
     PlaybackControls.Shuffle.Button.StateSelected = self.cl_shuffle and true or false
-    -- TODO: тут иконка (Shuffle on/off)
 end
 
 function GuiManager.refreshRepeatIcon( self )
-    local iconPath = self.cl_repeatMode and REPEAT_ICON or PLAY_ICON
+    local iconPath = ( self.cl_repeatMode == REPEAT_TRACK ) and REPEAT_TRACK_ICON or ( ( self.cl_repeatMode == REPEAT_PLAYLIST ) and REPEAT_ICON or PLAY_ICON )
     PlaybackControls.Repeat.Icon.ImageTexture = getContentPath() .. "/" .. iconPath
     PlaybackControls.Repeat.Button.StateSelected = TrackManager.repeatModeState( self.cl_repeatMode )
 end
@@ -271,10 +303,20 @@ function GuiManager.onTrackEnded( self )
         function()
             self.cl_playState = false
             TrackManager.updateAudioEffect( self, false )
+            if hasSpeakersSupport( self ) then
+                SpeakerManager.update( self, false )
+            end
+            sendTrackToSigns( self, "" )
             GuiManager.refreshPlayIcon( self )
+
+            if self.hasServerPlaybackSync then
+                self.network:sendToServer( "sv_changePlayState", false )
+            end
         end,
         function()
-            print( "(Custom Radio / Radio Mod) No tracks available to play after track ended." )
+            if hasSpeakersSupport( self ) then
+                SpeakerManager.destroy( self )
+            end
         end
     )
 end
@@ -318,12 +360,25 @@ function GuiManager.cl_onInteract( self, char, state )
     GuiManager.refreshPlaylistGrid( self )
     GuiManager.refreshTrackGrid( self, "" )
 
-    SubTitle.Caption = ( ( self.maxChildCount or 0 ) > 0 ) and ( #self.interactable:getChildren() .. " / " .. self.maxChildCount ) or "Music is always nearby"
+    if self.interactable and ( self.maxChildCount or 0 ) > 0 then
+        SubTitle.Caption = #self.interactable:getChildren() .. " / " .. self.maxChildCount
+    else
+        SubTitle.Caption = "Music is always nearby"
+    end
     
-    local resource, group, name, _, type = sm.gui.getItemIconFromUuid( self.shape.uuid )
-    Icon.ImageResource = resource
-    Icon.ImageGroup = group
-    Icon.ImageName = name
+    local itemUuid = nil
+    if self.tool and sm.exists( self.tool ) then
+        itemUuid = sm.uuid.new( "e2988014-1a09-4079-a498-7e3540d39d40" )
+    elseif self.shape and sm.exists( self.shape ) then
+        itemUuid = self.shape.uuid
+    end
+
+    if itemUuid then
+        local resource, group, name = sm.gui.getItemIconFromUuid( itemUuid )
+        Icon.ImageResource = resource or ""
+        Icon.ImageGroup = group or ""
+        Icon.ImageName = name or ""
+    end
 
     self.cl_jsonGui:render( GUI_JSON )
 end
@@ -337,13 +392,11 @@ function GuiManager.cl_onSearchTextEnter( self, name, text )
 end
 
 function GuiManager.cl_onUpdate( self, dt )
-    if not self.cl_jsonGui then
-        return
-    end
-
     self.cl_elapsedTime = ( self.cl_elapsedTime or 0 ) + dt
 
-    if self.cl_playState and TrackManager.isValidEffect( self ) then
+    local shouldPlay = getShouldPlay( self )
+
+    if shouldPlay and TrackManager.isValidEffect( self ) then
         if self.cl_effectJustStarted then
             if self.cl_audio_effect:isPlaying() then
                 self.cl_effectJustStarted = false
@@ -365,7 +418,16 @@ function GuiManager.cl_onUpdate( self, dt )
         end
     end
 
-    TrackManager.updateAudioEffect( self, self.cl_playState )
+    TrackManager.updateAudioEffect( self, shouldPlay )
+
+    if hasSpeakersSupport( self ) then
+        SpeakerManager.update( self, shouldPlay )
+    end
+
+    if not self.cl_jsonGui then
+        return
+    end
+
     GuiManager.refreshTrackProgress( self )
 
     self.cl_jsonGui:render( GUI_JSON )
@@ -465,13 +527,17 @@ end
 
 function GuiManager.cl_onPlaylistClick( self, name )
     local index = tonumber( string.match( name, "Button_(%d+)" ) )
-    print("Playlist Clicked: " .. name .. " (Index: " .. tostring(index) .. ")")
     if not index then return end
 
     local playlists = TrackManager.getPlaylists( self )
     local playlist = playlists[ index ]
     if playlist then
         self.cl_currentPlaylist = playlist.Key
+
+        if self.hasServerPlaybackSync then
+            self.network:sendToServer( "sv_changePlaylist", playlist.Key )
+        end
+
         GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "" )
     end
 end
@@ -493,12 +559,27 @@ function GuiManager.selectTrack( self, trackKey )
 
     if self.cl_currentAudio == trackKey then
         self.cl_playState = true
-        TrackManager.updateAudioEffect( self, true )
+        local shouldPlay = getShouldPlay( self )
+        TrackManager.updateAudioEffect( self, shouldPlay )
+        if hasSpeakersSupport( self ) then
+            SpeakerManager.update( self, shouldPlay )
+        end
+
+        local info = TrackManager.getTrackInfo( self, trackKey )
+        sendTrackToSigns( self, shouldPlay and ( info.Name or trackKey ) or "" )
+
+        if self.hasServerPlaybackSync then
+            self.network:sendToServer( "sv_changePlayState", true )
+        end
+
         GuiManager.refreshPlayIcon( self )
         return
     end
 
     local changed = TrackManager.changeTrack( self, trackKey, function()
+        if hasSpeakersSupport( self ) then
+            SpeakerManager.destroy( self )
+        end
         print( "(Custom Radio / Radio Mod) Track changed to: " .. tostring(trackKey) )
     end )
 
@@ -507,7 +588,25 @@ function GuiManager.selectTrack( self, trackKey )
     end
 
     self.cl_playState = true
-    TrackManager.updateAudioEffect( self, true )
+    local shouldPlay = getShouldPlay( self )
+    TrackManager.updateAudioEffect( self, shouldPlay )
+    if hasSpeakersSupport( self ) then
+        SpeakerManager.update( self, shouldPlay )
+    end
+
+    local info = TrackManager.getTrackInfo( self, trackKey )
+    local trackName = info.Name or trackKey
+
+    if shouldPlay then
+        sendTrackToSigns( self, trackName )
+    else
+        sendTrackToSigns( self, "" )
+    end
+
+    if self.hasServerPlaybackSync then
+        self.network:sendToServer( "sv_changeTrack", trackKey )
+        self.network:sendToServer( "sv_changePlayState", true )
+    end
 
     GuiManager.refreshPlaybackGui( self )
     GuiManager.refreshPlayIcon( self )
@@ -526,7 +625,24 @@ function GuiManager.cl_onPlayClick( self )
     end
 
     self.cl_playState = newState
-    TrackManager.updateAudioEffect( self, self.cl_playState )
+    local shouldPlay = getShouldPlay( self )
+
+    TrackManager.updateAudioEffect( self, shouldPlay )
+    if hasSpeakersSupport( self ) then
+        SpeakerManager.update( self, shouldPlay )
+    end
+
+    if shouldPlay and TrackManager.hasRealTrack( self ) then
+        local info = TrackManager.getTrackInfo( self, self.cl_currentAudio )
+        sendTrackToSigns( self, info.Name or self.cl_currentAudio )
+    else
+        sendTrackToSigns( self, "" )
+    end
+
+    if self.hasServerPlaybackSync then
+        self.network:sendToServer( "sv_changePlayState", newState )
+    end
+
     GuiManager.refreshPlayIcon( self )
 end
 
@@ -559,7 +675,7 @@ function GuiManager.cl_changeRepeatMode( self, mode )
 end
 
 function GuiManager.cl_onFmClick( self, mode )
-    return -- TODO: FM mode is not implemented yet
+    return
 end
 
 function GuiManager.cl_onHorizontalSliderHandlePressed( self, _, x, y, buttonId )
@@ -600,15 +716,21 @@ end
  
 function GuiManager.seekToTime( self, time )
     TrackManager.seekTo( self, time )
- 
+    if hasSpeakersSupport( self ) then
+        SpeakerManager.seek( self, self.cl_trackPosition )
+    end
+
     self.network:sendToServer( "sv_seekTrack", self.cl_trackPosition )
- 
+
     GuiManager.refreshTrackProgress( self )
 end
- 
+
 function GuiManager.cl_seekTrack( self, positionMs )
     TrackManager.seekTo( self, positionMs )
- 
+    if hasSpeakersSupport( self ) then
+        SpeakerManager.seek( self, self.cl_trackPosition )
+    end
+
     GuiManager.refreshTrackProgress( self )
 end
 

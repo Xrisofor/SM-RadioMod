@@ -531,10 +531,6 @@ function TrackManager.getBeatLevels( beatData )
     return levels
 end
 
--- ─────────────────────────────────────────────
---  AUDIO EFFECT LIFECYCLE
--- ─────────────────────────────────────────────
-
 function TrackManager.isValidEffect( object )
     return object.cl_audio_effect ~= nil and sm.exists( object.cl_audio_effect )
 end
@@ -555,7 +551,25 @@ end
 
 function TrackManager.createEffect( object, trackName )
     if trackName and trackName ~= "" then
-        object.cl_audio_effect = sm.effect.createEffect( trackName, object.interactable )
+        local host = nil
+
+        if object.tool and sm.exists( object.tool ) then
+            local owner = object.tool:getOwner()
+            if owner and sm.exists( owner ) then
+                local character = owner:getCharacter()
+                if character and sm.exists( character ) then
+                    host = character
+                end
+            end
+        elseif object.interactable and sm.exists( object.interactable ) then
+            host = object.interactable
+        end
+
+        if host then
+            object.cl_audio_effect = sm.effect.createEffect( trackName, host )
+        else
+            object.cl_audio_effect = sm.effect.createEffect( trackName )
+        end
     else
         object.cl_audio_effect = nil
     end
@@ -624,14 +638,14 @@ function TrackManager.updateAudioEffect( object, play )
                 object.cl_effectJustStarted = true
                 object.cl_trackStartClock = object.cl_elapsedTime or 0
                 
-                if ( object.poseWeightCount or 0 ) > 0 then
+                if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
                     object.interactable:setPoseWeight( 0, 1 )
                 end
             end
         else
             TrackManager.destroyEffect( object )
 
-            if ( object.poseWeightCount or 0 ) > 0 then
+            if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
                 object.interactable:setPoseWeight( 0, 0 )
             end
         end
@@ -641,7 +655,7 @@ function TrackManager.updateAudioEffect( object, play )
                 object.cl_audio_effect:stop()
             end
             
-            if ( object.poseWeightCount or 0 ) > 0 then
+            if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
                 object.interactable:setPoseWeight( 0, 0 )
             end
         end
@@ -707,7 +721,7 @@ function TrackManager.updateFmAudio( object, signal, shouldPlay, dt, driftThresh
             object.cl_audio_effect:stop()
         end
 
-        if ( object.poseWeightCount or 0 ) > 0 then
+        if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
             object.interactable:setPoseWeight( 0, 0 )
         end
 
@@ -742,7 +756,7 @@ function TrackManager.updateFmAudio( object, signal, shouldPlay, dt, driftThresh
             object.cl_fmTrackPosition = signal.position or 0
             object.cl_audio_effect:start( object.cl_fmTrackPosition / 1000.0 )
 
-            if ( object.poseWeightCount or 0 ) > 0 then
+            if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
                 object.interactable:setPoseWeight( 0, 1 )
             end
         end
@@ -751,7 +765,7 @@ function TrackManager.updateFmAudio( object, signal, shouldPlay, dt, driftThresh
             object.cl_audio_effect:stop()
         end
 
-        if ( object.poseWeightCount or 0 ) > 0 then
+        if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
             object.interactable:setPoseWeight( 0, 0 )
         end
     end

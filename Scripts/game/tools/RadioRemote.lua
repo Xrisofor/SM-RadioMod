@@ -28,10 +28,6 @@ end
 
 local RECONNECT_SEARCH_RADIUS = 0.05
 
--- ─────────────────────────────────────────────
---  SERVER
--- ─────────────────────────────────────────────
-
 function RadioRemote.server_onCreate(self)
     self.storageSave = self.storage:load() or {}
     self:trySendSavedConnectionToOwner()
@@ -66,10 +62,6 @@ function RadioRemote:server_setConnection(pos)
     end
     self.storage:save(self.storageSave)
 end
-
--- ─────────────────────────────────────────────
---  CLIENT
--- ─────────────────────────────────────────────
 
 function RadioRemote.client_onCreate(self)
     self.isLocal = self.tool:isLocal()

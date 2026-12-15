@@ -2,9 +2,11 @@ CustomAntenna = class()
 
 CustomAntenna.maxParentCount = 1
 CustomAntenna.maxChildCount = 0
+
 CustomAntenna.connectionInput = sm.interactable.connectionType.logic + (sm.interactable.connectionType.composite or 0)
-CustomAntenna.colorNormal = sm.color.new("#df6d2d")
-CustomAntenna.colorHighlight = sm.color.new("#c84c05")
+
+CustomAntenna.colorNormal = sm.color.new( 0x6238f7ff )
+CustomAntenna.colorHighlight = sm.color.new( 0x864ff2ff )
 
 if not fmdata then
     fmdata = {}
@@ -13,10 +15,6 @@ end
 if not fmantenna then
     fmantenna = {}
 end
-
--- ─────────────────────────────────────────────
---  HELPERS
--- ─────────────────────────────────────────────
 
 function CustomAntenna:isConnected()
     local list = fmdata[self.cl_frequency]
@@ -32,10 +30,6 @@ function CustomAntenna:isConnected()
 
     return false
 end
-
--- ─────────────────────────────────────────────
---  SERVER
--- ─────────────────────────────────────────────
 
 function CustomAntenna.server_onCreate(self)
     local stored = self.storage:load() or {}
@@ -60,10 +54,6 @@ end
 function CustomAntenna.sv_requestInfo(self, _, player)
     self.network:sendToClient(player, "cl_setFrequency", self.sv_frequency)
 end
-
--- ─────────────────────────────────────────────
---  CLIENT
--- ─────────────────────────────────────────────
 
 function CustomAntenna.client_onCreate(self)
     self.cl_frequency = 0

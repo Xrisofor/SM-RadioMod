@@ -4,9 +4,11 @@ CustomRadioSpeaker = class()
 
 CustomRadioSpeaker.maxParentCount = 1
 CustomRadioSpeaker.poseWeightCount = 1
+
+CustomRadioSpeaker.colorNormal = sm.color.new( 0x6238f7ff )
+CustomRadioSpeaker.colorHighlight = sm.color.new( 0x864ff2ff )
+
 CustomRadioSpeaker.connectionInput = sm.interactable.connectionType.logic
-CustomRadioSpeaker.colorNormal = sm.color.new( "#df6d2d" )
-CustomRadioSpeaker.colorHighlight = sm.color.new( "#c84c05" )
 
 local DRIFT_THRESHOLD_MS = 500
 
