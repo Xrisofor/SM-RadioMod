@@ -11,7 +11,7 @@ function TrackManager.buildTrackInfo( source, key, fallbackName, modUUID )
         Author = source.Author or "Unknown",
         Image = source.Image or "Gui/Icons/default_image.png",
         Duration = source.Duration or 0,
-        BeatData = source.BeatData,
+        Subtitles = source.Subtitles or source.Srt,
         ModUUID = modUUID
     }
 end
@@ -44,6 +44,12 @@ function TrackManager.cl_onCreate( self )
     self.cl_repeatMode = REPEAT_NONE
     self.cl_shuffle = false
     self.cl_shuffleQueue = {}
+    self.cl_volume = 1.0
+    self.cl_lastNonZeroVolume = 1.0
+    self.cl_isMuted = false
+    self.cl_subtitlesEnabled = false
+    self.cl_parsedSubtitles = {}
+    self.cl_lastSubtitleText = nil
 end
 
 function TrackManager.loadCustomMusicTracks( object )
@@ -478,59 +484,6 @@ function TrackManager.changeSound( object, direction, tracks, callback )
     callback( tracks[newIndex] )
 end
 
--- ─────────────────────────────────────────────
---  BEAT SYNC DATA
--- ─────────────────────────────────────────────
-
-function TrackManager.loadBeatData( path )
-    if not path or path == "" then
-        return nil
-    end
-
-    if not sm.json.fileExists( path ) then
-        print( "(Custom Radio / Radio Mod) Light data file not found: " .. path )
-        return nil
-    end
-
-    local success, data = pcall( sm.json.open, path )
-    if not success or type( data ) ~= "table" then
-        print( "(Custom Radio / Radio Mod) Failed to load light data: " .. path )
-        return nil
-    end
-
-    return data
-end
-
-function TrackManager.getBeatValue( beatData, positionMs, key )
-    if not beatData then
-        return 0
-    end
-
-    local values = beatData[key or "BeatData"]
-    if not values or #values == 0 then
-        return 0
-    end
-
-    local step = beatData.BeatStep or 100
-    local index = math.floor( ( positionMs or 0 ) / step ) + 1
-
-    if index < 1 then
-        index = 1
-    elseif index > #values then
-        index = #values
-    end
-
-    return values[index]
-end
-
-function TrackManager.getBeatLevels( beatData )
-    local levels = beatData and beatData.BeatLevels
-    if not levels or levels <= 0 then
-        return 15
-    end
-    return levels
-end
-
 function TrackManager.isValidEffect( object )
     return object.cl_audio_effect ~= nil and sm.exists( object.cl_audio_effect )
 end
@@ -570,6 +523,7 @@ function TrackManager.createEffect( object, trackName )
         else
             object.cl_audio_effect = sm.effect.createEffect( trackName )
         end
+        TrackManager.applyVolume( object )
     else
         object.cl_audio_effect = nil
     end
@@ -596,6 +550,9 @@ function TrackManager.changeTrack( object, newTrack, onDestroyed )
     object.cl_trackPosition = 0
     object.cl_trackStartRetries = 0
 
+    object.cl_parsedSubtitles = SubtitleManager.loadSubtitles( info.Subtitles, info.ModUUID )
+    object.cl_lastSubtitleText = nil
+
     return true
 end
 
@@ -614,6 +571,7 @@ function TrackManager.seekTo( object, positionMs )
     if TrackManager.isValidEffect( object ) and object.cl_audio_effect:isPlaying() then
         object.cl_audio_effect:stop()
         object.cl_audio_effect:start( positionMs / 1000.0 )
+        TrackManager.applyVolume( object )
     end
 
     return positionMs
@@ -638,6 +596,8 @@ function TrackManager.updateAudioEffect( object, play )
                 object.cl_effectJustStarted = true
                 object.cl_trackStartClock = object.cl_elapsedTime or 0
                 
+                TrackManager.applyVolume( object )
+
                 if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
                     object.interactable:setPoseWeight( 0, 1 )
                 end
@@ -755,6 +715,7 @@ function TrackManager.updateFmAudio( object, signal, shouldPlay, dt, driftThresh
         if TrackManager.isValidEffect( object ) and not object.cl_audio_effect:isPlaying() then
             object.cl_fmTrackPosition = signal.position or 0
             object.cl_audio_effect:start( object.cl_fmTrackPosition / 1000.0 )
+            TrackManager.applyVolume( object )
 
             if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
                 object.interactable:setPoseWeight( 0, 1 )
@@ -781,6 +742,7 @@ function TrackManager.updateFmAudio( object, signal, shouldPlay, dt, driftThresh
             if TrackManager.isValidEffect( object ) and object.cl_audio_effect:isPlaying() then
                 object.cl_audio_effect:stop()
                 object.cl_audio_effect:start( object.cl_fmTrackPosition / 1000.0 )
+                TrackManager.applyVolume( object )
             end
         end
     end
@@ -791,4 +753,35 @@ function TrackManager.updateFmAudio( object, signal, shouldPlay, dt, driftThresh
     end
 
     return actualPlay
+end
+
+function TrackManager.applyVolume( object )
+    if TrackManager.isValidEffect( object ) then
+        local vol = object.cl_isMuted and 0.0 or ( object.cl_volume or 1.0 )
+        object.cl_audio_effect:setParameter( "volume", vol )
+    end
+end
+
+function TrackManager.setVolume( object, volume )
+    local v = math.max( 0.0, math.min( 1.0, tonumber( volume ) or 1.0 ) )
+    object.cl_volume = v
+    if v > 0.001 then
+        object.cl_lastNonZeroVolume = v
+        object.cl_isMuted = false
+    end
+    TrackManager.applyVolume( object )
+end
+
+function TrackManager.toggleMute( object )
+    if not object.cl_isMuted and ( object.cl_volume or 1.0 ) <= 0.001 then
+        object.cl_volume = object.cl_lastNonZeroVolume or 1.0
+        object.cl_isMuted = false
+    else
+        object.cl_isMuted = not object.cl_isMuted
+        if not object.cl_isMuted and ( object.cl_volume or 0 ) <= 0.001 then
+            object.cl_volume = object.cl_lastNonZeroVolume or 1.0
+        end
+    end
+    TrackManager.applyVolume( object )
+    return object.cl_isMuted
 end

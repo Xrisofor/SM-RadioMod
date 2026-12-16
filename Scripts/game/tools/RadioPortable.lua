@@ -1,5 +1,6 @@
 dofile( "$GAME_DATA/Scripts/game/AnimationUtil.lua" )
 dofile( "$SURVIVAL_DATA/Scripts/util.lua" )
+dofile( "$CONTENT_DATA/Scripts/game/managers/SubtitleManager.lua" )
 dofile( "$CONTENT_DATA/Scripts/game/managers/GuiManager.lua" )
 dofile( "$CONTENT_DATA/Scripts/game/managers/TrackManager.lua" )
 dofile( "$CONTENT_DATA/Scripts/game/Utilities.lua" )
@@ -432,7 +433,7 @@ function RadioPortable.client_onEquippedUpdate( self, primaryState, secondarySta
         local success = sm.physics.raycast( rayStart, rayStart + rayDir * 7.5, character, bit.bor( sm.physics.filter.default, sm.physics.filter.areaTrigger ) )
 
         if success then
-            sm.gui.setCenterIcon( "Use" )
+            -- sm.gui.setCenterIcon( "Use" )
             local keyBindingText = sm.gui.getKeyBinding( "Create", true )
             sm.gui.setInteractionText( "", keyBindingText, "Use" )
 
@@ -557,6 +558,50 @@ end
 
 function RadioPortable.cl_changeRepeatMode( self, mode )
     GuiManager.cl_changeRepeatMode( self, mode )
+end
+
+function RadioPortable.cl_onVolumeSliderHandlePressed( self, name, x, y, buttonId )
+    GuiManager.cl_onVolumeSliderHandlePressed( self, name, x, y, buttonId )
+end
+
+function RadioPortable.cl_onVolumeSliderHandleDrag( self, name, x, y, buttonId )
+    GuiManager.cl_onVolumeSliderHandleDrag( self, name, x, y, buttonId )
+end
+
+function RadioPortable.cl_onVolumeSliderHandleReleased( self, name, x, y, buttonId )
+    GuiManager.cl_onVolumeSliderHandleReleased( self, name, x, y, buttonId )
+end
+
+function RadioPortable.cl_onVolumeMuteClick( self, _ )
+    GuiManager.cl_onVolumeMuteClick( self )
+end
+
+function RadioPortable.cl_onSubtitleClick( self, _ )
+    GuiManager.cl_onSubtitleClick( self )
+end
+
+function RadioPortable.cl_onSubtitleScroll( self, _, scrollValue )
+    GuiManager.cl_onSubtitleScroll( self, _, scrollValue )
+end
+
+function RadioPortable.cl_onSubtitleScrollButtonPressed( self, _, x, y )
+    GuiManager.cl_onSubtitleScrollButtonPressed( self, _, x, y )
+end
+
+function RadioPortable.cl_onSubtitleScrollButtonReleased( self, _, x, y )
+    GuiManager.cl_onSubtitleScrollButtonReleased( self, _, x, y )
+end
+
+function RadioPortable.cl_onSubtitleScrollButtonDrag( self, _, x, y )
+    GuiManager.cl_onSubtitleScrollButtonDrag( self, _, x, y )
+end
+
+function RadioPortable.cl_onSubtitleScrollBarPressed( self, _, x, y )
+    GuiManager.cl_onSubtitleScrollBarPressed( self, _, x, y )
+end
+
+function RadioPortable.cl_onSubtitleLineClick( self, name )
+    GuiManager.cl_onSubtitleLineClick( self, name )
 end
 
 function RadioPortable.client_onDestroy( self )

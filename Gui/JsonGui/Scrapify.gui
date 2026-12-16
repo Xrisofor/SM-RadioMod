@@ -18,7 +18,7 @@
 					"height" : 35,
 					"width" : 1150,
 					"x" : 0,
-					"y" : 22
+					"y" : 35
 				},
 				{
 					"Caption" : "0 / 15",
@@ -34,7 +34,7 @@
 					"height" : 24,
 					"width" : 1150,
 					"x" : 0,
-					"y" : 58
+					"y" : 60
 				},
 				{
 					"Childs" : [],
@@ -49,7 +49,7 @@
 					"height" : 92,
 					"width" : 92,
 					"x" : 20,
-					"y" : 4
+					"y" : 0
 				},
 				{
 					"Childs" : 
@@ -364,6 +364,77 @@
 					[
 						{
 							"Childs" : [],
+							"GridItemSize" : 
+							{
+								"height" : 54,
+								"width" : 1080
+							},
+							"GridScrollOffset" : 
+							{
+								"left" : 0,
+								"top" : 0
+							},
+							"LayoutRule" : "Grid",
+							"Name" : "SubtitleScrollView",
+							"NeedKey" : false,
+							"NeedMouse" : true,
+							"Skin" : "PanelEmpty",
+							"Type" : "Widget",
+							"height" : 324,
+							"onMouseWheel" : "cl_onSubtitleScroll",
+							"width" : 1080,
+							"x" : 0,
+							"y" : 0
+						},
+						{
+							"Childs" : 
+							[
+								{
+									"Childs" : [],
+									"Cursor" : "Draggable",
+									"Name" : "SubtitleScrollButton",
+									"NeedKey" : true,
+									"NeedMouse" : true,
+									"Skin" : "InventoryScrollTrack",
+									"Type" : "Button",
+									"height" : 28,
+									"onDrag" : "cl_onSubtitleScrollButtonDrag",
+									"onMouseWheel" : "cl_onSubtitleScroll",
+									"onPressed" : "cl_onSubtitleScrollButtonPressed",
+									"onReleased" : "cl_onSubtitleScrollButtonReleased",
+									"width" : 18,
+									"x" : 0,
+									"y" : 0
+								}
+							],
+							"Name" : "SubtitleScrollBar",
+							"NeedKey" : true,
+							"NeedMouse" : true,
+							"Skin" : "InventoryScrollBackground",
+							"Type" : "Button",
+							"height" : 324,
+							"onPressed" : "cl_onSubtitleScrollBarPressed",
+							"width" : 18,
+							"x" : 1090,
+							"y" : 0
+						}
+					],
+					"Name" : "Subtitle Holder",
+					"NeedKey" : false,
+					"NeedMouse" : true,
+					"Skin" : "PanelEmpty",
+					"Type" : "Widget",
+					"Visible" : false,
+					"height" : 324,
+					"width" : 1110,
+					"x" : 20,
+					"y" : 100
+				},
+				{
+					"Childs" : 
+					[
+						{
+							"Childs" : [],
 							"Name" : "Background",
 							"NeedKey" : false,
 							"NeedMouse" : true,
@@ -664,7 +735,130 @@
 							"y" : 8
 						},
 						{
-							"Childs" : [],
+							"Childs" : 
+							[
+								{
+									"Childs" : 
+									[
+										{
+											"Childs" : [],
+											"ImageTexture" : "$CONTENT_e8d9c47d-8029-4441-b662-95ef4ccd55be/Gui/Layouts/music-note-list.png",
+											"Name" : "SubtitleIcon",
+											"NeedKey" : false,
+											"NeedMouse" : false,
+											"Skin" : "ImageBox",
+											"Type" : "ImageBox",
+											"height" : 24,
+											"width" : 24,
+											"x" : 0,
+											"y" : 0
+										}
+									],
+									"LayoutRule" : "Center",
+									"Name" : "SubtitleButton",
+									"NeedKey" : false,
+									"NeedMouse" : true,
+									"OnClickEffect" : "Gui - Click",
+									"OnFocusEffect" : "Gui - Highlight",
+									"Skin" : "SettingsButton",
+									"StateSelected" : false,
+									"Type" : "Button",
+									"height" : 40,
+									"onClick" : "cl_onSubtitleClick",
+									"width" : 70,
+									"x" : 35,
+									"y" : 0
+								},
+								{
+									"Childs" : 
+									[
+										{
+											"Childs" : [],
+											"ImageTexture" : "$CONTENT_e8d9c47d-8029-4441-b662-95ef4ccd55be/Gui/Layouts/volume-up.png",
+											"Name" : "VolumeIcon",
+											"NeedKey" : false,
+											"NeedMouse" : false,
+											"Skin" : "ImageBox",
+											"Type" : "ImageBox",
+											"height" : 24,
+											"width" : 24,
+											"x" : 0,
+											"y" : 0
+										}
+									],
+									"LayoutRule" : "Center",
+									"Name" : "VolumeButton",
+									"NeedKey" : false,
+									"NeedMouse" : true,
+									"OnClickEffect" : "Gui - Click",
+									"OnFocusEffect" : "Gui - Highlight",
+									"Skin" : "SettingsButton",
+									"StateSelected" : false,
+									"Type" : "Button",
+									"height" : 40,
+									"onClick" : "cl_onVolumeMuteClick",
+									"width" : 70,
+									"x" : 115,
+									"y" : 0
+								},
+								{
+									"Childs" : 
+									[
+										{
+											"Childs" : [],
+											"Name" : "VolumeBackground",
+											"NeedKey" : false,
+											"NeedMouse" : true,
+											"Skin" : "SmallBrightSliderBackground",
+											"Type" : "Widget",
+											"height" : 20.0,
+											"width" : 160.0,
+											"x" : 0.0,
+											"y" : 0.0
+										},
+										{
+											"Childs" : [],
+											"Name" : "VolumeProgress",
+											"NeedKey" : false,
+											"NeedMouse" : false,
+											"Skin" : "SmallBrightSliderProgress",
+											"Type" : "Widget",
+											"height" : 20,
+											"width" : 80,
+											"x" : 0,
+											"y" : 0
+										},
+										{
+											"Childs" : [],
+											"Cursor" : "Draggable",
+											"Name" : "VolumeHandle",
+											"NeedKey" : false,
+											"NeedMouse" : true,
+											"Skin" : "SmallBrightSliderTrack",
+											"Type" : "Button",
+											"height" : 20.0,
+											"onDrag" : "cl_onVolumeSliderHandleDrag",
+											"onPressed" : "cl_onVolumeSliderHandlePressed",
+											"onReleased" : "cl_onVolumeSliderHandleReleased",
+											"width" : 20.0,
+											"x" : 70.0,
+											"y" : 0.0
+										}
+									],
+									"Cursor" : "Draggable",
+									"Name" : "Volume Control",
+									"NeedKey" : false,
+									"NeedMouse" : true,
+									"Skin" : "PanelEmpty",
+									"Type" : "Widget",
+									"Visible" : true,
+									"height" : 20,
+									"width" : 160,
+									"x" : 195,
+									"y" : 10
+								}
+							],
+							"LayoutRule" : "Absolute",
 							"Name" : "Other Control",
 							"NeedKey" : false,
 							"NeedMouse" : true,

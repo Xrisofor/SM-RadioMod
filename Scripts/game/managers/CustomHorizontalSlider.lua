@@ -2,12 +2,13 @@ dofile( "$SURVIVAL_DATA/Scripts/util.lua" )
 
 CustomHorizontalSlider = class( nil )
 
-function CustomHorizontalSlider.setup( self, hostWidget, snapping, inverted )
+function CustomHorizontalSlider.setup( self, hostWidget, snapping, inverted, widgetNames )
 	self.hostWidget = hostWidget
+	widgetNames = widgetNames or {}
 	self.widgets = {
-		background = FindWidget( hostWidget, "Background" ),
-		progress = FindWidget( hostWidget, "Progress" ),
-		handle = FindWidget( hostWidget, "Handle" ),
+		background = FindWidget( hostWidget, widgetNames.background or "Background" ),
+		progress = FindWidget( hostWidget, widgetNames.progress or "Progress" ),
+		handle = FindWidget( hostWidget, widgetNames.handle or "Handle" ),
 	}
 
 	self.inverted = inverted or false

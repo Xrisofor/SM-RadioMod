@@ -6,7 +6,7 @@
 	},
 	"4ac9c7bb-ec7f-4dbd-8efa-9a45e827ee4d" : 
 	{
-		"description" : "Use to play a tune.\n\nBy: Xrisofor.",
+		"description" : "Use to play a tune.\n\nBy Xrisofor.",
 		"title" : "Custom Synth"
 	},
 	"70eda77b-aff9-4c23-a818-0fcaaf6d577d" : 
@@ -16,7 +16,7 @@
 	},
 	"99ae2a73-b28d-4b7c-a558-104ed1b59b1d" : 
 	{
-		"description" : "Spreads the music through every corner of your home or vehicle - from the garage to the attic. Connect it to a radio and the sound will follow you anywhere!\n\nBy Xrisofor.",
+		"description" : "Spreads the music through every corner of your home or vehicle - from the garage to the attic. Connect it to a Custom Radio and the sound will follow you anywhere!\n\nBy Xrisofor.",
 		"title" : "Radio Speaker"
 	},
 	"9be1c109-180a-480b-bc60-81ef99ba9284" : 
@@ -41,7 +41,12 @@
 	},
 	"f6b6faf5-2554-49cd-aa49-23af1a6cb2a3" : 
 	{
-		"description" : "Small size, big sound. The bots didn't stop at one radio-this mini version blasts the same bizarre tunes, straight from their twisted playlist. Activate it by interacting with it or by connecting it to a trigger.\n\nBy Xrisofor.",
+		"description" : "Small size, big sound. The bots didn't stop at one radio - this mini version blasts the same bizarre tunes, straight from their twisted playlist. Activate it by interacting with it or by connecting it to a trigger.\n\nBy Xrisofor.",
 		"title" : "Mini Custom Radio"
+	},
+	"4f30498f-75ce-44de-adff-51a9fcf3614b" : 
+	{
+		"description" : "Straight from the dekotora scene - a horn that blasts music instead of honks. Connect it to a Custom Radio and let your ride shine and sound like a festival on wheels.\n\nBy Xrisofor.",
+		"title" : "Custom Dekotora LED Horn"
 	}
 }

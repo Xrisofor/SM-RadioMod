@@ -203,32 +203,32 @@
 			"uuid" : "4ac9c7bb-ec7f-4dbd-8efa-9a45e827ee4d"
 		},
 		{
-			"box" : 
+			"color" : "00ffe1ff",
+			"hull" : 
 			{
-				"x" : 1,
-				"y" : 1,
-				"z" : 1
+				"col" : "$SURVIVAL_DATA/Objects/Collision/dekotora/obj_dekotora_ledhorn_col.fbx",
+				"x" : 4,
+				"y" : 4,
+				"z" : 4
 			},
-			"color" : "df7f01",
-			"flammable" : false,
-			"name" : "obj_custom_beat_emitter",
-			"physicsMaterial" : "Electronics",
+			"name" : "obj_custom_dekotora_ledhorn",
+			"physicsMaterial" : "Metal",
 			"ratings" : 
 			{
-				"buoyancy" : 2,
-				"density" : 2,
-				"durability" : 3,
-				"friction" : 5
+				"buoyancy" : 4,
+				"density" : 3,
+				"durability" : 5,
+				"friction" : 4
 			},
-			"renderable" : "$CONTENT_DATA/Objects/Renderable/obj_interactive_logicgate.rend",
+			"renderable" : "$SURVIVAL_DATA/Objects/Renderable/dekotora/obj_dekotora_ledhorn.rend",
 			"rotationSet" : "PropYZ",
 			"scripted" : 
 			{
-				"classname" : "CustomBeatEmitter",
-				"filename" : "$CONTENT_DATA/Scripts/game/interactables/CustomBeatEmitter.lua"
+				"classname" : "CustomRadioSpeaker",
+				"filename" : "$CONTENT_DATA/Scripts/game/interactables/CustomRadioSpeaker.lua"
 			},
-			"stackSize" : 10,
-			"uuid" : "9be1c109-180a-480b-bc60-81ef99ba9284"
+			"sticky" : "-Y-Z",
+			"uuid" : "4f30498f-75ce-44de-adff-51a9fcf3614b"
 		}
 	]
 }

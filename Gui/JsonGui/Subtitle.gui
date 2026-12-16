@@ -1,0 +1,48 @@
+{
+	"Childs" : 
+	[
+		{
+			"Childs" : 
+			[
+				{
+					"Caption" : "Subtitle Text",
+					"Childs" : [],
+					"FontName" : "SM_HeaderMedium",
+					"Name" : "Text",
+					"NeedKey" : false,
+					"NeedMouse" : false,
+					"Skin" : "TextBox",
+					"TextAlign" : "Center",
+					"TextColour" : "0.55 0.55 0.60 1",
+					"Type" : "TextBox",
+					"height" : 50,
+					"width" : 1060,
+					"x" : 10,
+					"y" : 0
+				}
+			],
+			"Name" : "Button",
+			"NeedKey" : false,
+			"NeedMouse" : true,
+			"OnClickEffect" : "Gui - Click",
+			"OnFocusEffect" : "Gui - Highlight",
+			"Skin" : "PanelEmpty",
+			"Type" : "Button",
+			"height" : 50,
+			"onClick" : "cl_onSubtitleLineClick",
+			"width" : 1080,
+			"x" : 0,
+			"y" : 0
+		}
+	],
+	"LayoutRule" : "Absolute",
+	"Name" : "MainPanel",
+	"NeedKey" : false,
+	"NeedMouse" : true,
+	"Skin" : "PanelEmpty",
+	"Type" : "Widget",
+	"height" : 50.0,
+	"width" : 1080.0,
+	"x" : 0.0,
+	"y" : 0.0
+}

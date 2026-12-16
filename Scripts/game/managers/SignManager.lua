@@ -6,6 +6,47 @@ local SIGN_LIMITS = {
     [tostring( sm.uuid.new( "46d85e5b-353c-4f06-8fd8-b9ddd3443245" ) )] = 18  -- obj_interactive_textsign_extralarge
 }
 
+local function utf8Sub( s, from, to )
+    if not s or s == "" then return "" end
+    from = from or 1
+    to = to or -1
+
+    local len = string.len( s )
+    local charIdx = 0
+    local byteStart = nil
+    local byteEnd = nil
+
+    local p = 1
+    while p <= len do
+        charIdx = charIdx + 1
+        if charIdx == from then
+            byteStart = p
+        end
+
+        local b = string.byte( s, p )
+        local charLen = 1
+        if b >= 240 then
+            charLen = 4
+        elseif b >= 224 then
+            charLen = 3
+        elseif b >= 192 then
+            charLen = 2
+        end
+
+        p = p + charLen
+
+        if charIdx == to then
+            byteEnd = p - 1
+            break
+        end
+    end
+
+    if not byteStart then return "" end
+    byteEnd = byteEnd or ( p - 1 )
+
+    return string.sub( s, byteStart, byteEnd )
+end
+
 function SignManager.isSignShape( shape )
     return shape ~= nil and SIGN_LIMITS[ tostring( shape.uuid ) ] ~= nil
 end
@@ -63,11 +104,7 @@ function SignManager.sv_updateSigns( self, data )
 
         local trimmed = ""
         if text and text ~= "" then
-            if sm.util and sm.util.utf8Sub then
-                trimmed = sm.util.utf8Sub( text, 1, entry.limit )
-            else
-                trimmed = string.sub( text, 1, entry.limit )
-            end
+            trimmed = utf8Sub( text, 1, entry.limit )
         end
 
         sm.event.sendToInteractable( sign, "sv_n_changeState", {
