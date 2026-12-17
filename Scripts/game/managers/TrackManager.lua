@@ -4,6 +4,17 @@ REPEAT_NONE = 0
 REPEAT_TRACK = 1
 REPEAT_PLAYLIST = 2
 
+local SETTING_FIELD = {
+    track = "sv_audioName",
+    play_state = "sv_playState",
+    play_speed = "sv_playSpeed",
+    playlist = "sv_playlist",
+    repeat_mode = "sv_repeatMode",
+    shuffle = "sv_shuffle",
+    fm_mode = "sv_fmMode",
+    fm_frequency = "sv_fmFrequency"
+}
+
 function TrackManager.buildTrackInfo( source, key, fallbackName, modUUID )
     return {
         Key = key,
@@ -35,11 +46,144 @@ end
 
 function TrackManager.sv_onCreate( self )
     TrackManager.loadCustomMusicTracks( self )
+
+    self.storageSave = ( self.storage and self.storage:load() ) or {}
+
+    local defaults = {
+        track = nil,
+        play_state = false,
+        play_speed = 1,
+        playlist = "All Tracks",
+        repeat_mode = REPEAT_NONE,
+        shuffle = false,
+        fm_mode = false,
+        fm_frequency = nil,
+        track_position = 0
+    }
+    for k, v in pairs( defaults ) do
+        if self.storageSave[ k ] == nil then
+            self.storageSave[ k ] = v
+        end
+    end
+
+    self.sv_audioName = self.storageSave.track
+    self.sv_playState = self.storageSave.play_state
+    self.sv_playSpeed = self.storageSave.play_speed
+    self.sv_playlist = self.storageSave.playlist
+    self.sv_repeatMode = self.storageSave.repeat_mode
+    self.sv_shuffle = self.storageSave.shuffle
+    self.sv_fmMode = self.storageSave.fm_mode
+    self.sv_fmFrequency = self.storageSave.fm_frequency
+    self.sv_trackPosition = self.storageSave.track_position or 0
+end
+
+function TrackManager.sv_onSave( self )
+    if not self.storage or not self.storageSave then
+        return
+    end
+
+    self.storageSave.track = self.sv_audioName
+    self.storageSave.play_state = self.sv_playState
+    self.storageSave.play_speed = self.sv_playSpeed
+    self.storageSave.playlist = self.sv_playlist
+    self.storageSave.repeat_mode = self.sv_repeatMode
+    self.storageSave.shuffle = self.sv_shuffle
+    self.storageSave.fm_mode = self.sv_fmMode
+    self.storageSave.fm_frequency = self.sv_fmFrequency
+    self.storageSave.track_position = math.floor( self.sv_trackPosition or 0 )
+
+    self.storage:save( self.storageSave )
+end
+
+function TrackManager.sv_onFixedUpdate( self, dt )
+    dt = dt or ( 1 / 40 )
+
+    local active = true
+    if self.interactable and sm.exists( self.interactable ) then
+        local parent = self.interactable:getSingleParent()
+        if parent then
+            local shape = parent:getShape()
+            if shape and shape.uuid == PARENT_GATE_UUID then
+                active = parent.active
+            else
+                active = ( parent:getType() == "scripted" ) and true or parent.active
+            end
+        end
+    end
+
+    if active and self.sv_playState and not self.sv_fmMode and self.sv_audioName and self.sv_audioName ~= "" then
+        local speed = ( self.sv_playSpeed and self.sv_playSpeed > 0 ) and self.sv_playSpeed or 1
+        self.sv_trackPosition = ( self.sv_trackPosition or 0 ) + dt * 1000 * speed
+
+        local info = TrackManager.getTrackInfo( self, self.sv_audioName )
+        local duration = info.Duration or 0
+        if duration > 0 and self.sv_trackPosition > duration then
+            self.sv_trackPosition = duration
+        end
+    end
+end
+
+function TrackManager.sv_updateSetting( self, key, value, clientFn )
+    if not self.storageSave then
+        return
+    end
+    if self.storageSave[ key ] ~= value then
+        self.storageSave[ key ] = value
+        self[ SETTING_FIELD[ key ] or ( "sv_" .. key ) ] = value
+        if self.storage then
+            self.storage:save( self.storageSave )
+        end
+        self.network:sendToClients( clientFn, value )
+    end
+end
+
+function TrackManager.sv_changeTrack( self, trackKey )
+    if self.sv_audioName ~= trackKey then
+        self.sv_trackPosition = 0
+        if self.storageSave then
+            self.storageSave.track_position = 0
+        end
+    end
+    TrackManager.sv_updateSetting( self, "track", trackKey, "cl_changeTrack" )
+end
+
+function TrackManager.sv_changePlayState( self, state )
+    if self.storageSave then
+        self.storageSave.track_position = math.floor( self.sv_trackPosition or 0 )
+    end
+    TrackManager.sv_updateSetting( self, "play_state", state and true or false, "cl_changePlayState" )
+end
+
+function TrackManager.sv_changePlaylist( self, playlistKey )
+    TrackManager.sv_updateSetting( self, "playlist", playlistKey, "cl_changePlaylist" )
+end
+
+function TrackManager.sv_changeFmMode( self, state )
+    TrackManager.sv_updateSetting( self, "fm_mode", state and true or false, "cl_changeFmMode" )
+end
+
+function TrackManager.sv_changeFmFrequency( self, freq )
+    TrackManager.sv_updateSetting( self, "fm_frequency", freq, "cl_changeFmFrequency" )
+end
+
+function TrackManager.sv_getRadioInfo( self, player )
+    self.network:sendToClient( player, "cl_updateRadioInfo", {
+        track = self.sv_audioName,
+        playState = self.sv_playState,
+        playSpeed = self.sv_playSpeed,
+        playlist = self.sv_playlist,
+        repeatMode = self.sv_repeatMode,
+        shuffle = self.sv_shuffle,
+        fmMode = self.sv_fmMode,
+        fmFrequency = self.sv_fmFrequency,
+        position = self.sv_trackPosition or 0
+    } )
 end
 
 function TrackManager.cl_onCreate( self )
     self.cl_currentAudio = nil
     self.cl_playState = false
+    self.cl_playSpeed = 1
     self.cl_currentPlaylist = "All Tracks"
     self.cl_repeatMode = REPEAT_NONE
     self.cl_shuffle = false
@@ -50,6 +194,44 @@ function TrackManager.cl_onCreate( self )
     self.cl_subtitlesEnabled = false
     self.cl_parsedSubtitles = {}
     self.cl_lastSubtitleText = nil
+    self.cl_trackPosition = 0
+    self.cl_trackDuration = 0
+    self.cl_elapsedTime = 0
+    self.cl_trackStartClock = 0
+    self.cl_trackStartRetries = 0
+    self.cl_pendingRadioInfo = nil
+
+    if not self.tracks then
+        TrackManager.loadCustomMusicTracks( self )
+    end
+end
+
+function TrackManager.applyRadioInfo( self, data, onGuiRefresh )
+    self.cl_currentPlaylist = ( data.playlist and data.playlist ~= "" ) and data.playlist or "All Tracks"
+    self.cl_playSpeed = data.playSpeed or 1
+
+    TrackManager.setRepeatMode( self, data.repeatMode or REPEAT_NONE )
+    TrackManager.setShuffle( self, data.shuffle or false, TrackManager.getPlaylistTracks( self, self.cl_currentPlaylist ) )
+
+    if data.track and data.track ~= "" then
+        TrackManager.changeTrack( self, data.track )
+    end
+
+    TrackManager.seekTo( self, data.position or 0 )
+
+    self.cl_fmEnabled = data.fmMode and true or false
+    self.cl_fmFrequency = data.fmFrequency
+    self.cl_playState = data.playState and true or false
+
+    if self.cl_fmEnabled then
+        TrackManager.destroyEffect( self )
+    elseif not ( self.interactable and self.interactable:getSingleParent() ) then
+        TrackManager.updateAudioEffect( self, self.cl_playState )
+    end
+
+    if onGuiRefresh then
+        onGuiRefresh()
+    end
 end
 
 function TrackManager.loadCustomMusicTracks( object )
@@ -111,7 +293,7 @@ function TrackManager.loadCustomMusicTracks( object )
 
     table.sort( object.tracks, function( a, b ) return a.Key < b.Key end )
     for i, t in ipairs( object.tracks ) do
-        object.trackIndex[t.Key] = i
+        object.trackIndex[ t.Key ] = i
     end
 
     TrackManager.loadPlaylists( object )
@@ -169,8 +351,8 @@ function TrackManager.buildTrackKey( name, modUUID )
 end
 
 function TrackManager.getPlaylistInfo( object, playlistKey )
-    local idx = object.playlistIndex and playlistKey and object.playlistIndex[playlistKey]
-    local playlist = idx and object.playlists[idx]
+    local idx = object.playlistIndex and playlistKey and object.playlistIndex[ playlistKey ]
+    local playlist = idx and object.playlists[ idx ]
     return playlist or {
         Key = playlistKey,
         Name = playlistKey or "Unknown",
@@ -320,13 +502,13 @@ function TrackManager.loadPlaylists( object )
 
     local extras = {}
     for i = 2, #object.playlists do
-        table.insert( extras, object.playlists[i] )
+        table.insert( extras, object.playlists[ i ] )
     end
     table.sort( extras, function( a, b ) return a.Key < b.Key end )
 
     for i, playlist in ipairs( extras ) do
-        object.playlists[i + 1] = playlist
-        object.playlistIndex[playlist.Key] = i + 1
+        object.playlists[ i + 1 ] = playlist
+        object.playlistIndex[ playlist.Key ] = i + 1
     end
 
     print( "(Custom Radio / Radio Mod) Loaded " .. #object.playlists .. " playlist(s)" )
@@ -337,8 +519,8 @@ function TrackManager.getPlaylists( object )
 end
 
 function TrackManager.getPlaylistTracks( object, playlistKey )
-    local idx = object.playlistIndex and playlistKey and object.playlistIndex[playlistKey]
-    local playlist = idx and object.playlists[idx]
+    local idx = object.playlistIndex and playlistKey and object.playlistIndex[ playlistKey ]
+    local playlist = idx and object.playlists[ idx ]
     if playlist then
         return playlist.Tracks
     end
@@ -351,8 +533,8 @@ function TrackManager.getTracks( object )
 end
 
 function TrackManager.getTrackInfo( object, trackKey )
-    local idx = object.trackIndex and trackKey and object.trackIndex[trackKey]
-    local track = idx and object.tracks[idx]
+    local idx = object.trackIndex and trackKey and object.trackIndex[ trackKey ]
+    local track = idx and object.tracks[ idx ]
     return track or {
         Key = trackKey,
         Name = trackKey or "Unknown",
@@ -374,7 +556,7 @@ function TrackManager.rebuildShuffleQueue( object, tracks )
 
     for i = #pool, 2, -1 do
         local j = math.random( 1, i )
-        pool[i], pool[j] = pool[j], pool[i]
+        pool[ i ], pool[ j ] = pool[ j ], pool[ i ]
     end
 
     object.cl_shuffleQueue = pool
@@ -389,7 +571,7 @@ function TrackManager.nextShuffleTrack( object, tracks )
         return nil
     end
 
-    local track = object.cl_shuffleQueue[1]
+    local track = object.cl_shuffleQueue[ 1 ]
     table.remove( object.cl_shuffleQueue, 1 )
     return track
 end
@@ -451,7 +633,7 @@ function TrackManager.selectRandomTrack( object, callback )
         return
     end
 
-    callback( tracks[math.random( 1, #tracks )].Key )
+    callback( tracks[ math.random( 1, #tracks ) ].Key )
 end
 
 function TrackManager.changeSound( object, direction, tracks, callback )
@@ -476,12 +658,12 @@ function TrackManager.changeSound( object, direction, tracks, callback )
     end
 
     if not currentIndex then
-        callback( tracks[1] )
+        callback( tracks[ 1 ] )
         return
     end
 
     local newIndex = ( ( currentIndex - 1 + direction ) % #tracks ) + 1
-    callback( tracks[newIndex] )
+    callback( tracks[ newIndex ] )
 end
 
 function TrackManager.isValidEffect( object )
@@ -562,7 +744,7 @@ function TrackManager.seekTo( object, positionMs )
 
     if positionMs < 0 then
         positionMs = 0
-    elseif positionMs > duration then
+    elseif duration > 0 and positionMs > duration then
         positionMs = duration
     end
 
@@ -571,13 +753,15 @@ function TrackManager.seekTo( object, positionMs )
     if TrackManager.isValidEffect( object ) and object.cl_audio_effect:isPlaying() then
         object.cl_audio_effect:stop()
         object.cl_audio_effect:start( positionMs / 1000.0 )
+        object.cl_effectJustStarted = true
+        object.cl_trackStartClock = object.cl_elapsedTime or 0
         TrackManager.applyVolume( object )
     end
 
     return positionMs
 end
 
-function TrackManager.sv_seekTrack( object, positionMs )
+function TrackManager.sv_seekTrack( object, positionMs, callerPlayer )
     object.sv_trackPosition = positionMs
 
     if object.storage and object.storageSave then
@@ -585,7 +769,15 @@ function TrackManager.sv_seekTrack( object, positionMs )
         object.storage:save( object.storageSave )
     end
 
-    object.network:sendToClients( "cl_seekTrack", positionMs )
+    if callerPlayer then
+        for _, player in ipairs( sm.player.getAllPlayers() ) do
+            if player ~= callerPlayer then
+                object.network:sendToClient( player, "cl_seekTrack", positionMs )
+            end
+        end
+    else
+        object.network:sendToClients( "cl_seekTrack", positionMs )
+    end
 end
 
 function TrackManager.updateAudioEffect( object, play )
@@ -595,7 +787,7 @@ function TrackManager.updateAudioEffect( object, play )
                 object.cl_audio_effect:start( ( object.cl_trackPosition or 0 ) / 1000.0 )
                 object.cl_effectJustStarted = true
                 object.cl_trackStartClock = object.cl_elapsedTime or 0
-                
+
                 TrackManager.applyVolume( object )
 
                 if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
@@ -614,7 +806,7 @@ function TrackManager.updateAudioEffect( object, play )
             if object.cl_audio_effect:isPlaying() then
                 object.cl_audio_effect:stop()
             end
-            
+
             if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
                 object.interactable:setPoseWeight( 0, 0 )
             end
@@ -654,6 +846,7 @@ function TrackManager.onTrackEnded( object, activeTracks, selectTrack, stopPlayb
         end
         return
     end
+
     local idx = 0
     for i, t in ipairs( activeTracks ) do
         if t == object.cl_currentAudio then
@@ -664,12 +857,12 @@ function TrackManager.onTrackEnded( object, activeTracks, selectTrack, stopPlayb
 
     if idx >= #activeTracks then
         if object.cl_repeatMode == REPEAT_PLAYLIST then
-            selectTrack( activeTracks[1] )
+            selectTrack( activeTracks[ 1 ] )
         else
             stopPlayback()
         end
     else
-        selectTrack( activeTracks[idx + 1] )
+        selectTrack( activeTracks[ idx + 1 ] )
     end
 end
 

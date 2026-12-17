@@ -1,44 +1,80 @@
-# SM-RadioMod (Custom Radio) / EN
+# Custom Radio
 
-![Mod Preview](https://github.com/Xrisofor/SM-RadioMod/blob/main/preview.jpg?raw=true)
+[>> Русская версия <<](README-RU.md)
 
-**Custom Radio** - the same familiar in-game radio, but now with support for your own custom tracks. Listen to your favorite music anywhere, any way you want!
+<div align="center">
+    <img src="https://github.com/Xrisofor/SM-RadioMod/blob/main/preview.jpg?raw=true" />
+</div>
 
-> **Important:** This mod is currently in **Beta**. Some features are still being worked on and may behave unpredictably. Bug reports are highly appreciated!
+**Custom Radio** - the same familiar Scrap Mechanic radio, rebuilt with support for your own custom tracks, wireless FM broadcasting, multi-speaker setups, subtitles, and full Lua control.
 
-# Installation
+---
 
-- Download and install the required extensions:
-  - [SM-DLL-Injector](https://github.com/QuestionableM/SM-DLL-Injector/#how-to-install)
-  - [SM-CustomAudioExtension](https://github.com/QuestionableM/SM-CustomAudioExtension#how-to-download-and-enable)
-- Enable **Custom Radio** in your world settings.
+## How to get it in Survival mode?
 
-A detailed installation guide is available in the [README on GitHub](https://github.com/Xrisofor/SM-RadioMod/blob/main/README.md).
+To use Custom Radio in Survival mode, craft all mod items at the Craft Bot in one of the following custom games:
 
-# Mod Contents
+- [Modded Craftbot Recipes](https://steamcommunity.com/sharedfiles/filedetails/?id=2816900681) - all mod items can be crafted at the Craft Bot.
+- [Fant Mod 3 Custom Gamemode](https://steamcommunity.com/sharedfiles/filedetails/?id=3772903275) - all mod items can be crafted at the Craft Bot.
+- [FreeBuild Survival](https://steamcommunity.com/sharedfiles/filedetails/?id=3774231932) - all mod items can be crafted at the Craft Bot.
+
+Can't find them? Make sure one of the custom games listed above is installed, and that Custom Radio is enabled in the mod list together with [Mod Database](https://steamcommunity.com/workshop/filedetails/?id=2504530003).
+
+---
+
+## What's Inside
 
 - **Custom Radio** - your personal media center that plays both vanilla tracks and your own custom audio files.
-- **Mini Custom Radio** - a smaller version of the receiver that retains full functionality, but easily fits into the cabin of any vehicle.
-- **Portable Radio** - a mobile device that lets you listen to music on the go.
-- **Radio Speaker** - an auxiliary speaker to broadcast audio to remote parts of your builds or vehicles.
-- **Radio Remote Control** - a tool for remotely switching tracks on a linked radio receiver.
-- **Antenna** - connects to a radio receiver and broadcasts the currently playing music to a specific frequency.
+- **Mini Custom Radio** - a compact version of the receiver with full functionality that easily fits inside any vehicle cabin.
+- **Custom Synth** - a synthesizer-style radio receiver for playing tracks.
+- **Portable Radio** - a handheld device that lets you listen to music on the go.
+- **Radio Speaker** - an auxiliary speaker for broadcasting audio to remote parts of your builds or vehicles.
+- **Custom Dekotora LED Horn** - an LED horn speaker that blasts music from a connected radio instead of honking.
+- **Radio Remote Control** - a tool for remotely switching tracks and opening the radio UI on a linked receiver.
+- **Custom Reflector Antenna** - connects to a radio receiver and broadcasts or receives music over a frequency from 0 to 255.
+- **Custom Satellite Reflector Dish** - a rooftop satellite dish antenna with the same wireless FM functionality.
 
-# Mod Features
+---
 
-- **Clean Audio Integration** - music is played without replacing any vanilla Scrap Mechanic files, powered by the *SM-CustomAudioExtension* (CAE).
-- **Script Control via [SComputers](https://steamcommunity.com/sharedfiles/filedetails/?id=2949350596)** - the radio supports a full API. You can write in-game Lua scripts to automate play/stop functions, switch tracks, and read the receiver's current state.
-- **Survival Mode Support** - thanks to integration with [Modded Craftbot Recipes](https://steamcommunity.com/sharedfiles/filedetails/?id=2816900681), all mod components (receivers, speakers, remotes, antennas) can be crafted.
-- **Custom Music Pack Support** - expand your library with ready-made music packs from other creators without conflicts or manual config file editing.
-- **Wireless FM Network** - tune antennas and radio receivers to any of the 256 frequencies (0–255) to broadcast music wirelessly between your builds and vehicles.
-- **Multi-Speaker Systems (Multiroom)** - connect up to 15 external speakers to a single radio. They will synchronously replicate the audio, adjusting to volume and speed (pitch) changes from the main device.
-- **Full Playback Control** - a user-friendly GUI with volume control, speed adjustment (pitch), shuffle, and three repeat modes.
-- **Logic System Integration** - besides computers, the radio supports standard control via triggers, sensors, buttons, timers, and driver seats.
+## Key Features
 
-# Adding Custom Music
+- **Clean Audio Integration** - playback runs natively through *FMOD Studio* without replacing any vanilla Scrap Mechanic files. No third-party DLL injectors or external audio extensions are required.
+- **Subtitles & Text Signs** - supports track lyrics and subtitles (`.json` / `.srt`) both in the in-game subtitle overlay and on connected vanilla **Text Signs** (Small, Large, and Extra Large).
+- **Wireless FM Network** - tune antennas, satellite dishes, and radio receivers to any of the 256 frequencies (`0`–`255`) to broadcast music wirelessly between builds and vehicles.
+- **Multi-Speaker Systems (Multiroom)** - connect up to 15 external speakers or LED horns to a single radio. They stay in sync with the main device's track, volume, and playback speed (pitch).
+- **Full Playback Control** - an intuitive GUI with volume control, playback speed (pitch), timeline seeking, shuffle, and three repeat modes (`none`, `track`, `playlist`).
+- **Logic System Integration** - supports standard Scrap Mechanic logic inputs via triggers, sensors, buttons, timers, and driver seats.
+- **Custom Music Addons** - expand your library with standalone music packs from other creators without conflicts or manual config editing.
 
-Want to listen to your own tracks in-game? You can easily package them into an independent add-on. A simple and straightforward API lets you register your audio files and playlists in just a few lines of code.
+---
 
-A detailed, step-by-step guide with ready-to-use code examples is published on the [official project Wiki on GitHub](https://github.com/Xrisofor/SM-RadioMod/wiki).
+## SComputers API
 
-> Please note: for your tracks to appear on the radio receivers, your custom music add-on must be enabled in the mod list of your game world.
+Connect any radio receiver to a computer from [SComputers](https://steamcommunity.com/sharedfiles/filedetails/?id=2949350596) (component type: `customRadio`) to control playback and read its state from Lua:
+
+- **State & Metadata**
+  - `getState()` - returns the full receiver state table (including `position` and `duration`).
+  - `isPlaying()`, `getTrack()`, `getPosition()`, `getDuration()`
+  - `getTrackInfo( trackName )` - returns track metadata (defaults to the current track if omitted).
+  - `getTracks( playlistKey )`, `getPlaylist()`, `getPlaylists()`, `getPlaylistInfo( playlistKey )`
+  - `getRepeatMode()`, `getShuffle()`, `getFmMode()`, `getFmFrequency()`
+  - `getChildrenCount()`, `getMaxChildren()`
+- **Playback & Seeking**
+  - `play()`, `stop()`, `toggle()`, `next()`, `back()`
+  - `random( autoPlay )`, `setTrack( trackKey, autoPlay )`, `playTrack( trackKey )`, `seek( positionMs )`
+- **Playlists & Modes**
+  - `setPlaylist( playlistKey )`, `setShuffle( bool )`, `toggleShuffle()`
+  - `setRepeatMode( mode )` - accepts `0` / `1` / `2` or `"none"` / `"track"` / `"playlist"`.
+  - `cycleRepeatMode()`
+- **FM Radio**
+  - `setFmMode( bool )`, `setFmFrequency( freq )` (`0`–`255` or `nil`).
+
+---
+
+## Adding Custom Music
+
+Want to listen to your own tracks in-game? You can package them into an independent addon mod in just a few lines of Lua using the [SM-RadioMod-Example](https://github.com/Xrisofor/SM-RadioMod-Example) template.
+
+A step-by-step guide with code examples and FMOD setup instructions is available on the [official project Wiki on GitHub](https://github.com/Xrisofor/SM-RadioMod/wiki).
+
+> **Note:** For your tracks to appear on radio receivers, your custom music addon must be enabled in your world's mod list.

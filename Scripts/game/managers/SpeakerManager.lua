@@ -1,10 +1,5 @@
 SpeakerManager = class()
 
-local SPEAKER_BROADCAST_UUIDS = {
-    [tostring( sm.uuid.new( "99ae2a73-b28d-4b7c-a558-104ed1b59b1d" ) )] = true, -- obj_custom_radio_speaker
-    [tostring( sm.uuid.new( "4f30498f-75ce-44de-adff-51a9fcf3614b" ) )] = true, -- obj_custom_dekotora_ledhorn
-}
-
 function SpeakerManager.cl_onCreate( self )
     self.cl_connectedSpeakers = {}
 end
@@ -41,11 +36,13 @@ end
 
 function SpeakerManager.update( self, playState )
     local vol = self.cl_isMuted and 0.0 or ( self.cl_volume or 1.0 )
+    local audio = self.cl_fmEnabled and self.cl_fmCurrentTrack or self.cl_currentAudio
+    local pos = self.cl_fmEnabled and ( self.cl_fmTrackPosition or 0 ) or ( self.cl_trackPosition or 0 )
 
     SpeakerManager.send( self, "remote_radio_controller", {
-        currentAudio = self.cl_currentAudio,
+        currentAudio = audio,
         currentPlayState = playState and true or false,
-        currentPosition = self.cl_trackPosition or 0,
+        currentPosition = pos,
         volume = vol,
     } )
 end

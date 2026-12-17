@@ -1,5 +1,7 @@
+dofile( "$CONTENT_DATA/Scripts/game/managers/FmManager.lua" )
 dofile( "$CONTENT_DATA/Scripts/game/managers/SubtitleManager.lua" )
 dofile( "$CONTENT_DATA/Scripts/game/managers/SignManager.lua" )
+dofile( "$CONTENT_DATA/Scripts/game/managers/ScManager.lua" )
 dofile( "$CONTENT_DATA/Scripts/game/managers/SpeakerManager.lua" )
 dofile( "$CONTENT_DATA/Scripts/game/managers/GuiManager.lua" )
 dofile( "$CONTENT_DATA/Scripts/game/managers/TrackManager.lua" )
@@ -14,22 +16,77 @@ CustomRadio.maxChildCount = 15
 CustomRadio.colorNormal = sm.color.new( 0x6238f7ff )
 CustomRadio.colorHighlight = sm.color.new( 0x864ff2ff )
 
-CustomRadio.connectionInput = sm.interactable.connectionType.logic + sm.interactable.connectionType.seated + (sm.interactable.connectionType.composite or 0)
+CustomRadio.connectionInput = sm.interactable.connectionType.logic + sm.interactable.connectionType.seated + ( sm.interactable.connectionType.composite or 0 )
 CustomRadio.connectionOutput = sm.interactable.connectionType.logic
 CustomRadio.componentType = "customRadio"
 
-function CustomRadio.server_onCreate(self)
-    TrackManager.sv_onCreate(self)
+function CustomRadio.server_onCreate( self )
+    TrackManager.sv_onCreate( self )
+    ScManager.sv_onCreate( self )
 end
 
-function CustomRadio.client_onCreate(self)
-    TrackManager.cl_onCreate(self)
-    GuiManager.cl_onCreate(self)
-    SpeakerManager.cl_onCreate(self)
+function CustomRadio.server_onSave( self )
+    TrackManager.sv_onSave( self )
 end
 
-function CustomRadio.client_onInteract(self, char, state)
-    GuiManager.cl_onInteract(self, char, state)
+function CustomRadio.server_onFixedUpdate( self, dt )
+    TrackManager.sv_onFixedUpdate( self, dt )
+    ScManager.sv_onFixedUpdate( self, dt )
+end
+
+function CustomRadio.sv_changeTrack( self, trackKey )
+    TrackManager.sv_changeTrack( self, trackKey )
+end
+
+function CustomRadio.sv_changePlayState( self, state )
+    TrackManager.sv_changePlayState( self, state )
+end
+
+function CustomRadio.sv_changePlaylist( self, playlistKey )
+    TrackManager.sv_changePlaylist( self, playlistKey )
+end
+
+function CustomRadio.sv_changeFmMode( self, state )
+    TrackManager.sv_changeFmMode( self, state )
+end
+
+function CustomRadio.sv_changeFmFrequency( self, freq )
+    TrackManager.sv_changeFmFrequency( self, freq )
+end
+
+function CustomRadio.sv_getRadioInfo( self, _, player )
+    TrackManager.sv_getRadioInfo( self, player )
+end
+
+function CustomRadio.sv_seekTrack( self, positionMs, player )
+    GuiManager.sv_seekTrack( self, positionMs, player )
+end
+
+function CustomRadio.sv_changeShuffle( self, state )
+    GuiManager.sv_changeShuffle( self, state )
+end
+
+function CustomRadio.sv_changeRepeatMode( self, mode )
+    GuiManager.sv_changeRepeatMode( self, mode )
+end
+
+function CustomRadio.sv_updateSigns( self, text )
+    SignManager.sv_updateSigns( self, text )
+end
+
+function CustomRadio.client_onCreate( self )
+    self.hasServerPlaybackSync = true
+
+    TrackManager.cl_onCreate( self )
+    GuiManager.cl_onCreate( self )
+    SpeakerManager.cl_onCreate( self )
+    FmManager.cl_onCreate( self )
+
+    self.network:sendToServer( "sv_getRadioInfo" )
+end
+
+function CustomRadio.client_onInteract( self, char, state )
+    GuiManager.cl_onInteract( self, char, state )
 end
 
 function CustomRadio.cl_remoteInteract( self )
@@ -39,17 +96,42 @@ function CustomRadio.cl_remoteInteract( self )
 end
 
 function CustomRadio.client_onUpdate( self, dt )
-    GuiManager.cl_onUpdate(self, dt)
+    GuiManager.cl_onUpdate( self, dt )
 end
 
-function CustomRadio.client_onDestroy(self)
-    SpeakerManager.destroy(self)
-    TrackManager.destroyEffect(self)
-    GuiManager.cl_onDestroy(self)
+function CustomRadio.client_onDestroy( self )
+    FmManager.cl_onDestroy( self )
+    SpeakerManager.destroy( self )
+    TrackManager.destroyEffect( self )
+    GuiManager.cl_onDestroy( self )
+end
+
+function CustomRadio.cl_updateRadioInfo( self, data )
+    GuiManager.cl_updateRadioInfo( self, data )
+end
+
+function CustomRadio.cl_changeTrack( self, newTrack )
+    GuiManager.cl_changeTrack( self, newTrack )
+end
+
+function CustomRadio.cl_changePlayState( self, newState )
+    GuiManager.cl_changePlayState( self, newState )
+end
+
+function CustomRadio.cl_changePlaylist( self, newPlaylist )
+    GuiManager.cl_changePlaylist( self, newPlaylist )
+end
+
+function CustomRadio.cl_changeFmMode( self, state )
+    GuiManager.cl_changeFmMode( self, state )
+end
+
+function CustomRadio.cl_changeFmFrequency( self, freq )
+    GuiManager.cl_changeFmFrequency( self, freq )
 end
 
 function CustomRadio.cl_onClose( self )
-    GuiManager.cl_onClose(self)
+    GuiManager.cl_onClose( self )
 end
 
 function CustomRadio.cl_onTrackScroll( self, _, scrollValue )
@@ -69,7 +151,7 @@ function CustomRadio.cl_onTrackScrollButtonDrag( self, _, x, y )
 end
 
 function CustomRadio.cl_onTrackScrollBarPressed( self, _, x, y )
-    GuiManager.cl_onTrackScrollBarPressed( self, _, x, y ) 
+    GuiManager.cl_onTrackScrollBarPressed( self, _, x, y )
 end
 
 function CustomRadio.cl_onPlaylistScroll( self, _, scrollValue )
@@ -114,6 +196,10 @@ end
 
 function CustomRadio.cl_onSubtitleLineClick( self, name )
     GuiManager.cl_onSubtitleLineClick( self, name )
+end
+
+function CustomRadio.cl_onSearchPressed( self, name, x, y, buttonId )
+    GuiManager.cl_onSearchPressed( self, name )
 end
 
 function CustomRadio.cl_onSearchTextEdit( self, name, text )
@@ -168,32 +254,16 @@ function CustomRadio.cl_onHorizontalSliderHandleDrag( self, name, x, y, buttonId
     GuiManager.cl_onHorizontalSliderHandleDrag( self, name, x, y, buttonId )
 end
 
-function CustomRadio.sv_seekTrack( self, positionMs )
-    GuiManager.sv_seekTrack( self, positionMs )
-end
-
 function CustomRadio.cl_seekTrack( self, positionMs )
     GuiManager.cl_seekTrack( self, positionMs )
-end
-
-function CustomRadio.sv_changeShuffle( self, state )
-    GuiManager.sv_changeShuffle( self, state )
 end
 
 function CustomRadio.cl_changeShuffle( self, state )
     GuiManager.cl_changeShuffle( self, state )
 end
 
-function CustomRadio.sv_changeRepeatMode( self, mode )
-    GuiManager.sv_changeRepeatMode( self, mode )
-end
-
 function CustomRadio.cl_changeRepeatMode( self, mode )
     GuiManager.cl_changeRepeatMode( self, mode )
-end
-
-function CustomRadio.sv_updateSigns( self, text )
-    SignManager.sv_updateSigns( self, text )
 end
 
 function CustomRadio.cl_onVolumeSliderHandlePressed( self, name, x, y, buttonId )

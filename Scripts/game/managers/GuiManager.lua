@@ -5,8 +5,6 @@ GuiManager = class()
 
 local GUI_JSON = dofile( "$CONTENT_DATA/Gui/JsonGui/Scrapify.gui" )
 ReplaceSubLayouts( GUI_JSON )
-local Icon = FindWidget( GUI_JSON, "Icon" )
-local SubTitle = FindWidget( GUI_JSON, "SubTitle" )
 
 local PLAY_ICON = "Gui/Layouts/play-circle.png"
 local PAUSE_ICON = "Gui/Layouts/stop-circle.png"
@@ -22,8 +20,20 @@ local MAX_TRACK_START_RETRIES = 6
 
 local PROGRESS_SLIDER_RESOLUTION = 1000
 local SEEK_SYNC_COOLDOWN = 0.6
+local SUBTITLE_AUTOSCROLL_COOLDOWN = 5.0
 
-local PARENT_GATE_UUID = sm.uuid.new( "3f7a7d81-e33a-4a73-91b7-7f9f20d8489d" )
+local Widgets = {
+    Header = {
+        Icon = FindWidget( GUI_JSON, "Icon" ),
+        SubTitle = FindWidget( GUI_JSON, "SubTitle" ),
+        Search = FindWidget( GUI_JSON, "Search" ),
+        FmButton = FindWidget( GUI_JSON, "FmButton" ),
+    },
+    Views = {
+        TrackList = FindWidget( GUI_JSON, "Track List" ),
+        SubtitleHolder = FindWidget( GUI_JSON, "Subtitle Holder" ),
+    }
+}
 
 local PlaybackControls = {
     Track = {
@@ -86,8 +96,9 @@ local SubtitleItem = {
     Text = FindWidget( SUBTITLE_ITEM_JSON, "Text" )
 }
 
-local TrackListWidget = FindWidget( GUI_JSON, "Track List" )
-local SubtitleHolderWidget = FindWidget( GUI_JSON, "Subtitle Holder" )
+local function trimSearchQuery( text )
+    return string.match( text or "", "^%s*(.-)%s*$" ) or ""
+end
 
 local function sliderPositionToTime( self, position )
     local duration = self.cl_trackDuration or 0
@@ -128,13 +139,37 @@ end
 
 local function sendTrackToSigns( self, text )
     if SignManager == nil or not self.shape then
-        return
+        return true
     end
-    local colors = SignManager.cl_getSignsColors( self )
+    local colors, hasPending = SignManager.cl_getSignsColors( self, self.cl_elapsedTime or 0 )
     self.network:sendToServer( "sv_updateSigns", {
         text = text or "",
         colors = colors
     } )
+    return not ( text ~= nil and text ~= "" and hasPending )
+end
+
+local function getGridScroll( grid )
+    if not grid or not grid.widgets or not grid.widgets.scrollView then
+        return 0
+    end
+    return grid.widgets.scrollView.GridScrollOffset.top or 0
+end
+
+local function restoreGridScroll( grid, savedOffset )
+    if not grid or not grid.widgets or not grid.widgets.scrollView then return end
+
+    local minTop = grid.allowedScrollRange or 0
+    local clampedTop = clamp( savedOffset or 0, minTop, 0 )
+    grid.widgets.scrollView.GridScrollOffset.top = clampedTop
+
+    if grid.widgets.scrollButton then
+        if minTop < 0 and ( grid.scrollBarLength or 0 ) > 0 then
+            grid.widgets.scrollButton.y = math.floor( lerp( 0, grid.scrollBarLength, clampedTop / minTop ) )
+        else
+            grid.widgets.scrollButton.y = 0
+        end
+    end
 end
 
 function GuiManager.cl_onCreate( self )
@@ -145,6 +180,15 @@ function GuiManager.cl_onCreate( self )
     self.cl_volumeDragging = false
     self.cl_seeking = false
     self.cl_lastUserSeekAt = -math.huge
+    self.cl_fmEnabled = false
+    self.cl_fmFrequency = nil
+    self.cl_currentFmFreqs = {}
+    self.cl_currentSearch = ""
+    self.cl_lastFmListSig = nil
+    self.cl_subtitleManualScrollAt = -math.huge
+    self.cl_subtitleScrollDragging = false
+    self.cl_subtitlesTrackKey = nil
+    self.cl_guiSubtitlesTrackKey = nil
 end
 
 local function createGridScrollView( self, name, guiJson, holderName, gridItemSize, scrollStrength )
@@ -180,7 +224,7 @@ function GuiManager.refreshPlaylistGrid( self )
 
     playlistGrid:setGridItemSize( 270, 81 )
     playlistGrid:setScrollStrength( 1 )
-    
+
     for index, playlist in ipairs( playlists ) do
         local itemModPrefix = playlist.ModUUID and ( "$CONTENT_" .. tostring( playlist.ModUUID ) ) or getContentPath()
 
@@ -197,19 +241,28 @@ function GuiManager.refreshPlaylistGrid( self )
     end
 end
 
-function GuiManager.refreshTrackGrid( self, filterQuery )
+function GuiManager.refreshTrackGrid( self, filterQuery, keepScroll )
+    if self.cl_fmEnabled then
+        GuiManager.refreshFmGrid( self, filterQuery, keepScroll )
+        return
+    end
+
     local trackGrid = self.cl_gridViews[ "Track" ]
     if not trackGrid then return end
 
+    local savedOffset = getGridScroll( trackGrid )
+
     trackGrid:clearGrid()
-    trackGrid:resetScroll()
+    if not keepScroll then
+        trackGrid:resetScroll()
+    end
 
     self.cl_currentTrackKeys = {}
 
-    local query = filterQuery and string.lower( filterQuery ) or ""
+    local query = string.lower( trimSearchQuery( filterQuery ) )
     local trackKeys = TrackManager.getPlaylistTracks( self, self.cl_currentPlaylist )
 
-    for index, trackKey in ipairs( trackKeys ) do
+    for _, trackKey in ipairs( trackKeys ) do
         local trackInfo = TrackManager.getTrackInfo( self, trackKey )
         local name = trackInfo.Name or "Unknown"
         local author = trackInfo.Author or "Unknown"
@@ -221,93 +274,189 @@ function GuiManager.refreshTrackGrid( self, filterQuery )
         end
 
         if matches then
-            local itemModPrefix = trackInfo.ModUUID and ("$CONTENT_" .. tostring(trackInfo.ModUUID)) or getContentPath()
+            local itemModPrefix = trackInfo.ModUUID and ( "$CONTENT_" .. tostring( trackInfo.ModUUID ) ) or getContentPath()
             local isSelected = ( trackKey == self.cl_currentAudio )
 
-            TrackItem.Button.Name = "Button_" .. index
+            local itemIndex = #self.cl_currentTrackKeys + 1
+            TrackItem.Button.Name = "Button_" .. itemIndex
             TrackItem.Button.StateSelected = isSelected
 
             TrackItem.Name.Caption = name
             TrackItem.Author.Caption = author
             TrackItem.Duration.Caption = ( ( trackInfo.Duration or 0 ) > 0 ) and TrackManager.formatTime( trackInfo.Duration ) or "N/A"
-            TrackItem.Image.ImageTexture = itemModPrefix .. "/" .. (trackInfo.Image or "Gui/Icons/default_image.png")
+            TrackItem.Image.ImageTexture = itemModPrefix .. "/" .. ( trackInfo.Image or "Gui/Icons/default_image.png" )
 
-            self.cl_currentTrackKeys[ index ] = trackKey
-
+            self.cl_currentTrackKeys[ itemIndex ] = trackKey
             trackGrid:addGridItem( TRACK_JSON )
         end
+    end
+
+    if keepScroll then
+        restoreGridScroll( trackGrid, savedOffset )
+    end
+end
+
+function GuiManager.refreshFmGrid( self, filterQuery, keepScroll )
+    local trackGrid = self.cl_gridViews[ "Track" ]
+    if not trackGrid then return end
+
+    local savedOffset = getGridScroll( trackGrid )
+
+    trackGrid:clearGrid()
+    if not keepScroll then
+        trackGrid:resetScroll()
+    end
+
+    self.cl_currentFmFreqs = {}
+
+    local query = string.lower( trimSearchQuery( filterQuery ) )
+    local stations = FmManager and FmManager.getStations() or {}
+
+    for _, station in ipairs( stations ) do
+        local freq = station.frequency
+        local signal = station.signal
+        local fmTitle = "FM " .. tostring( freq )
+
+        local trackInfo = signal and TrackManager.getTrackInfo( self, signal.track ) or nil
+        local subtitle = trackInfo and ( ( trackInfo.Name or "Unknown" ) .. " - " .. ( trackInfo.Author or "Unknown" ) ) or "No signal"
+
+        local matches = true
+        if query ~= "" then
+            matches = string.find( string.lower( fmTitle ), query, 1, true ) ~= nil or
+                      string.find( string.lower( subtitle ), query, 1, true ) ~= nil
+        end
+
+        if matches then
+            local itemModPrefix = ( trackInfo and trackInfo.ModUUID )
+                and ( "$CONTENT_" .. tostring( trackInfo.ModUUID ) )
+                or getContentPath()
+
+            local itemIndex = #self.cl_currentFmFreqs + 1
+            TrackItem.Button.Name = "Button_" .. itemIndex
+            TrackItem.Button.StateSelected = ( self.cl_fmFrequency == freq )
+
+            TrackItem.Name.Caption = fmTitle
+            TrackItem.Author.Caption = subtitle
+            TrackItem.Duration.Caption = ( signal and signal.playState ) and "LIVE" or "IDLE"
+            TrackItem.Image.ImageTexture = itemModPrefix .. "/" .. ( ( trackInfo and trackInfo.Image ) or "Gui/Icons/default_image.png" )
+
+            self.cl_currentFmFreqs[ itemIndex ] = freq
+            trackGrid:addGridItem( TRACK_JSON )
+        end
+    end
+
+    if keepScroll then
+        restoreGridScroll( trackGrid, savedOffset )
     end
 end
 
 function GuiManager.scrollSubtitleToLine( self, lineIndex )
     local grid = self.cl_gridViews[ "Subtitle" ]
-    if not grid or not grid.scrollView then return end
+    if not grid or not grid.widgets or not grid.widgets.scrollView then return end
 
-    local subtitles = self.cl_parsedSubtitles or {}
-    local itemCount = #subtitles
-    if itemCount == 0 then return end
-
-    local itemHeight = 54
-    local viewHeight = 324
-    local maxScroll = math.max( 0, ( itemCount * itemHeight ) - viewHeight )
-
-    local targetScroll = math.max( 0, ( lineIndex - 3 ) * itemHeight )
-    local clampedScroll = math.min( targetScroll, maxScroll )
-
-    if grid.scrollView.GridScrollOffset then
-        grid.scrollView.GridScrollOffset.top = clampedScroll
+    local minTop = grid.allowedScrollRange or 0
+    if minTop >= 0 then
+        grid:resetScroll()
+        return
     end
 
-    if grid.scrollBar and grid.scrollButton then
-        local trackHeight = grid.scrollBar.height - grid.scrollButton.height
-        if maxScroll > 0 and trackHeight > 0 then
-            grid.scrollButton.y = math.floor( ( clampedScroll / maxScroll ) * trackHeight )
-        else
-            grid.scrollButton.y = 0
+    local scrollView = grid.widgets.scrollView
+    local itemHeight = scrollView.GridItemSize.height
+    local targetTop = -math.max( 0, ( lineIndex - 3 ) * itemHeight )
+    local clampedTop = clamp( targetTop, minTop, 0 )
+
+    scrollView.GridScrollOffset.top = clampedTop
+
+    if grid.widgets.scrollButton and ( grid.scrollBarLength or 0 ) > 0 then
+        grid.widgets.scrollButton.y = math.floor( lerp( 0, grid.scrollBarLength, clampedTop / minTop ) )
+    end
+end
+
+local function findActiveSubtitleIndex( subtitles, currentPos )
+    if not subtitles or #subtitles == 0 then
+        return nil
+    end
+
+    local activeIndex = nil
+    for index, cue in ipairs( subtitles ) do
+        local startMs = cue.start or cue.startMs or 0
+        local endMs = cue[ "end" ] or cue.endMs or 0
+        if currentPos >= startMs and currentPos <= endMs then
+            activeIndex = index
         end
     end
 
-    grid.scrollOffset = clampedScroll
-    grid.currentScroll = clampedScroll
-    grid.scroll = clampedScroll
-    grid.scrollPos = clampedScroll
+    return activeIndex
 end
 
-function GuiManager.refreshSubtitleGrid( self )
+local function ensureSubtitlesLoaded( self, trackKey )
+    if trackKey ~= self.cl_subtitlesTrackKey then
+        self.cl_subtitlesTrackKey = trackKey
+        self.cl_subtitlesChecked = false
+        self.cl_parsedSubtitles = {}
+    end
+
+    if ( not self.cl_parsedSubtitles or #self.cl_parsedSubtitles == 0 ) and not self.cl_subtitlesChecked then
+        self.cl_subtitlesChecked = true
+        if trackKey and trackKey ~= "" then
+            local info = TrackManager.getTrackInfo( self, trackKey )
+            if info and info.Subtitles then
+                self.cl_parsedSubtitles = SubtitleManager.loadSubtitles( info.Subtitles, info.ModUUID )
+            else
+                self.cl_parsedSubtitles = {}
+            end
+        else
+            self.cl_parsedSubtitles = {}
+        end
+    end
+end
+
+function GuiManager.refreshSubtitleGrid( self, forceAutoScroll )
     local grid = self.cl_gridViews[ "Subtitle" ]
     if not grid then return end
 
+    local savedOffset = getGridScroll( grid )
+
     grid:clearGrid()
 
-    if ( not self.cl_parsedSubtitles or #self.cl_parsedSubtitles == 0 ) and self.cl_currentAudio then
-        local info = TrackManager.getTrackInfo( self, self.cl_currentAudio )
-        if info and info.Subtitles then
-            self.cl_parsedSubtitles = SubtitleManager.loadSubtitles( info.Subtitles, info.ModUUID )
+    local fmSignal = self.cl_fmEnabled and ( FmManager and FmManager.getSignal( self.cl_fmFrequency ) or nil ) or nil
+    local activeTrack = self.cl_fmEnabled and ( ( fmSignal and fmSignal.track ) or self.cl_fmCurrentTrack ) or self.cl_currentAudio
+
+    local currentPos
+    if self.cl_fmEnabled then
+        if self.cl_fmTrackPosition ~= nil then
+            currentPos = self.cl_fmTrackPosition
+        else
+            currentPos = ( fmSignal and fmSignal.position ) or 0
         end
+    else
+        currentPos = self.cl_trackPosition or 0
     end
 
+    ensureSubtitlesLoaded( self, activeTrack )
+    self.cl_guiSubtitlesTrackKey = activeTrack
+
     local subtitles = self.cl_parsedSubtitles or {}
-    local currentPos = self.cl_trackPosition or 0
-    local activeIndex = nil
 
     if #subtitles == 0 then
+        self.cl_currentActiveSubIndex = nil
         SubtitleItem.Button.Name = "Sub_Empty"
         SubtitleItem.Text.Caption = "No subtitles available for this track"
         SubtitleItem.Text.FontName = "SM_HeaderMedium"
         SubtitleItem.Text.TextColour = "0.45 0.45 0.48 1"
         grid:addGridItem( SUBTITLE_ITEM_JSON )
+        grid:resetScroll()
         return
     end
 
+    local activeIndex = findActiveSubtitleIndex( subtitles, currentPos )
+
     for index, cue in ipairs( subtitles ) do
-        local startMs = cue.start or cue.startMs or 0
-        local endMs = cue["end"] or cue.endMs or 0
-        local isActive = ( currentPos >= startMs and currentPos <= endMs )
+        local isActive = ( index == activeIndex )
 
         SubtitleItem.Text.FontName = "SM_HeaderMedium"
 
         if isActive then
-            activeIndex = index
             SubtitleItem.Text.TextColour = "1 0.803922 0.247059 1"
         else
             SubtitleItem.Text.TextColour = "0.35 0.35 0.40 1"
@@ -319,19 +468,48 @@ function GuiManager.refreshSubtitleGrid( self )
         grid:addGridItem( SUBTITLE_ITEM_JSON )
     end
 
-    if activeIndex then
-        GuiManager.scrollSubtitleToLine( self, activeIndex )
+    self.cl_currentActiveSubIndex = activeIndex
+
+    local manualScrollAge = ( self.cl_elapsedTime or 0 ) - ( self.cl_subtitleManualScrollAt or -math.huge )
+    local allowAutoScroll = forceAutoScroll or ( not self.cl_subtitleScrollDragging and manualScrollAge >= SUBTITLE_AUTOSCROLL_COOLDOWN )
+
+    if allowAutoScroll then
+        if activeIndex then
+            GuiManager.scrollSubtitleToLine( self, activeIndex )
+        elseif currentPos == 0 then
+            grid:resetScroll()
+        else
+            restoreGridScroll( grid, savedOffset )
+        end
+    else
+        restoreGridScroll( grid, savedOffset )
     end
 end
 
 function GuiManager.refreshPlaybackGui( self )
+    if self.cl_fmEnabled then
+        local signal = FmManager and FmManager.getSignal( self.cl_fmFrequency ) or nil
+        if signal then
+            local info = TrackManager.getTrackInfo( self, signal.track )
+            local modPrefix = info.ModUUID and ( "$CONTENT_" .. tostring( info.ModUUID ) ) or getContentPath()
+            PlaybackControls.Track.Name.Caption = "FM " .. tostring( self.cl_fmFrequency ) .. " | " .. ( info.Name or "Unknown" )
+            PlaybackControls.Track.Author.Caption = info.Author or "Unknown"
+            PlaybackControls.Track.Image.ImageTexture = modPrefix .. "/" .. ( info.Image or "Gui/Icons/default_image.png" )
+        else
+            PlaybackControls.Track.Name.Caption = self.cl_fmFrequency and ( "FM " .. tostring( self.cl_fmFrequency ) ) or "FM Radio"
+            PlaybackControls.Track.Author.Caption = "No signal"
+            PlaybackControls.Track.Image.ImageTexture = getContentPath() .. "/Gui/Icons/default_image.png"
+        end
+        return
+    end
+
     local trackKey = self.cl_currentAudioName or self.cl_currentAudio
     local info = TrackManager.getTrackInfo( self, trackKey )
-    local modPrefix = info.ModUUID and ("$CONTENT_" .. tostring(info.ModUUID)) or getContentPath()
+    local modPrefix = info.ModUUID and ( "$CONTENT_" .. tostring( info.ModUUID ) ) or getContentPath()
 
     PlaybackControls.Track.Name.Caption = info.Name
     PlaybackControls.Track.Author.Caption = info.Author
-    PlaybackControls.Track.Image.ImageTexture = modPrefix .. "/" .. (info.Image or "Gui/Icons/default_image.png")
+    PlaybackControls.Track.Image.ImageTexture = modPrefix .. "/" .. ( info.Image or "Gui/Icons/default_image.png" )
 end
 
 function GuiManager.refreshPlayIcon( self )
@@ -345,7 +523,7 @@ function GuiManager.refreshShuffleIcon( self )
 end
 
 function GuiManager.refreshRepeatIcon( self )
-    local iconPath = ( self.cl_repeatMode == REPEAT_TRACK ) and REPEAT_TRACK_ICON or ( ( self.cl_repeatMode == REPEAT_PLAYLIST ) and REPEAT_ICON or PLAY_ICON )
+    local iconPath = ( self.cl_repeatMode == REPEAT_TRACK ) and REPEAT_TRACK_ICON or REPEAT_ICON
     PlaybackControls.Repeat.Icon.ImageTexture = getContentPath() .. "/" .. iconPath
     PlaybackControls.Repeat.Button.StateSelected = TrackManager.repeatModeState( self.cl_repeatMode )
 end
@@ -402,46 +580,57 @@ function GuiManager.refreshVolumeGui( self )
     end
 end
 
-function GuiManager.updateSignsPlayback( self, shouldPlay )
+function GuiManager.updateSignsPlayback( self, shouldPlay, trackKey, positionMs )
     if SignManager == nil or not self.shape then
         return
     end
 
+    if not self.cl_fmEnabled then
+        trackKey = trackKey or self.cl_currentAudio
+        positionMs = positionMs or self.cl_trackPosition or 0
+    else
+        positionMs = positionMs or 0
+    end
+
+    SignManager.cl_ensurePatch( self )
     local targetText = ""
 
-    if shouldPlay and TrackManager.hasRealTrack( self ) then
-        if ( not self.cl_parsedSubtitles or #self.cl_parsedSubtitles == 0 ) and not self.cl_subtitlesChecked then
-            self.cl_subtitlesChecked = true
-            local info = TrackManager.getTrackInfo( self, self.cl_currentAudio )
-            if info and info.Subtitles then
-                self.cl_parsedSubtitles = SubtitleManager.loadSubtitles( info.Subtitles, info.ModUUID )
-            else
-                self.cl_parsedSubtitles = {}
-            end
-        end
+    if shouldPlay and trackKey and trackKey ~= "" then
+        ensureSubtitlesLoaded( self, trackKey )
 
-        local subText = nil
         if self.cl_parsedSubtitles and #self.cl_parsedSubtitles > 0 then
-            subText = SubtitleManager.getCurrentSubtitle( self.cl_parsedSubtitles, self.cl_trackPosition or 0 )
-        end
-
-        if subText and subText ~= "" then
-            targetText = string.gsub( subText, "\n", " " )
+            local subText = SubtitleManager.getCurrentSubtitle( self.cl_parsedSubtitles, positionMs )
+            targetText = ( subText and subText ~= "" ) and subText or ""
         else
-            local info = TrackManager.getTrackInfo( self, self.cl_currentAudio )
-            targetText = info.Name or self.cl_currentAudio or ""
+            local info = TrackManager.getTrackInfo( self, trackKey )
+            targetText = info.Name or trackKey or ""
         end
     end
 
     if targetText ~= self.cl_lastSignText then
         self.cl_lastSignText = targetText
-        sendTrackToSigns( self, targetText )
+        self.cl_signsPendingSync = not sendTrackToSigns( self, targetText )
+    elseif self.cl_signsPendingSync then
+        if targetText == "" then
+            self.cl_signsPendingSync = false
+        elseif SignManager.areSignsReady( self, self.cl_elapsedTime or 0 ) then
+            self.cl_signsPendingSync = not sendTrackToSigns( self, targetText )
+        end
     end
 end
 
 function GuiManager.refreshSubtitleGui( self )
     if PlaybackControls.Subtitle.Button then
+        PlaybackControls.Subtitle.Button.Enabled = true
         PlaybackControls.Subtitle.Button.StateSelected = self.cl_subtitlesEnabled and true or false
+    end
+end
+
+function GuiManager.refreshFmGui( self )
+    if Widgets.Header.FmButton then
+        local hasAntenna = FmManager and FmManager.hasAntenna( self )
+        Widgets.Header.FmButton.Enabled = not hasAntenna
+        Widgets.Header.FmButton.StateSelected = ( not hasAntenna and self.cl_fmEnabled ) and true or false
     end
 end
 
@@ -475,9 +664,163 @@ function GuiManager.onTrackEnded( self )
     )
 end
 
+function GuiManager.cl_updateRadioInfo( self, data )
+    if not self.tracks then
+        self.cl_pendingRadioInfo = data
+        return
+    end
+    TrackManager.applyRadioInfo( self, data, function()
+        self.cl_currentActiveSubIndex = nil
+        self.cl_subtitleManualScrollAt = -math.huge
+        self.cl_subtitleScrollDragging = false
+        self.cl_subtitlesTrackKey = nil
+        self.cl_guiSubtitlesTrackKey = nil
+        self.cl_subtitlesChecked = false
+        if self.cl_jsonGui then
+            GuiManager.refreshPlaybackGui( self )
+            GuiManager.refreshPlayIcon( self )
+            GuiManager.refreshShuffleIcon( self )
+            GuiManager.refreshRepeatIcon( self )
+            GuiManager.refreshTrackProgress( self )
+            GuiManager.refreshFmGui( self )
+            GuiManager.refreshSubtitleGui( self )
+            if self.cl_subtitlesEnabled then
+                GuiManager.refreshSubtitleGrid( self, true )
+            else
+                GuiManager.refreshPlaylistGrid( self )
+                GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "", true )
+            end
+        end
+    end )
+end
+
+function GuiManager.cl_changeTrack( self, newTrack )
+    if not newTrack or newTrack == "" then return end
+    if TrackManager.changeTrack( self, newTrack ) then
+        self.cl_subtitlesChecked = true
+        self.cl_lastSignText = nil
+        self.cl_currentActiveSubIndex = nil
+        self.cl_subtitleManualScrollAt = -math.huge
+        self.cl_subtitleScrollDragging = false
+        self.cl_subtitlesTrackKey = newTrack
+        self.cl_guiSubtitlesTrackKey = nil
+        if not self.cl_fmEnabled then
+            TrackManager.updateAudioEffect( self, getShouldPlay( self ) )
+        end
+        if self.cl_jsonGui then
+            GuiManager.refreshPlaybackGui( self )
+            GuiManager.refreshTrackProgress( self )
+            if self.cl_subtitlesEnabled and not self.cl_fmEnabled then
+                GuiManager.refreshSubtitleGrid( self, true )
+            else
+                GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "", true )
+            end
+        end
+    end
+end
+
+function GuiManager.cl_changePlayState( self, newState )
+    self.cl_playState = newState and true or false
+    if not self.cl_fmEnabled then
+        TrackManager.updateAudioEffect( self, getShouldPlay( self ) )
+    end
+    if self.cl_jsonGui then
+        GuiManager.refreshPlayIcon( self )
+    end
+end
+
+function GuiManager.cl_changePlaylist( self, newPlaylist )
+    if newPlaylist and newPlaylist ~= "" then
+        self.cl_currentPlaylist = newPlaylist
+        if self.cl_shuffle then
+            TrackManager.rebuildShuffleQueue( self, GuiManager.getActiveTracks( self ) )
+        end
+        if self.cl_jsonGui then
+            GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "" )
+        end
+    end
+end
+
+function GuiManager.cl_changeFmMode( self, state )
+    local enabled = state and true or false
+    if self.cl_fmEnabled == enabled then return end
+
+    self.cl_fmEnabled = enabled
+    self.cl_fmCurrentTrack = nil
+    self.cl_fmTrackPosition = nil
+    self.cl_lastFmUiKey = nil
+    self.cl_lastFmListSig = nil
+    self.cl_lastSignText = nil
+    self.cl_currentActiveSubIndex = nil
+    self.cl_subtitleManualScrollAt = -math.huge
+    self.cl_subtitleScrollDragging = false
+    self.cl_subtitlesTrackKey = nil
+    self.cl_guiSubtitlesTrackKey = nil
+    self.cl_subtitlesChecked = false
+
+    TrackManager.destroyEffect( self )
+    if hasSpeakersSupport( self ) then
+        SpeakerManager.destroy( self )
+    end
+    if not self.cl_fmEnabled and TrackManager.hasRealTrack( self ) then
+        TrackManager.createEffect( self, self.cl_currentAudio )
+    end
+
+    if self.cl_jsonGui then
+        GuiManager.refreshFmGui( self )
+        GuiManager.refreshSubtitleGui( self )
+        GuiManager.refreshPlayIcon( self )
+        GuiManager.refreshPlaybackGui( self )
+        GuiManager.refreshTrackProgress( self )
+        if self.cl_subtitlesEnabled then
+            GuiManager.refreshSubtitleGrid( self, true )
+        else
+            GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "" )
+        end
+    end
+end
+
+function GuiManager.cl_changeFmFrequency( self, freq )
+    if self.cl_fmFrequency == freq then return end
+    self.cl_fmFrequency = freq
+    self.cl_fmTrackPosition = nil
+    self.cl_lastSignText = nil
+    self.cl_currentActiveSubIndex = nil
+    self.cl_subtitleManualScrollAt = -math.huge
+    self.cl_subtitlesTrackKey = nil
+    self.cl_guiSubtitlesTrackKey = nil
+    self.cl_subtitlesChecked = false
+    if self.cl_jsonGui and self.cl_fmEnabled then
+        GuiManager.refreshPlaybackGui( self )
+        if self.cl_subtitlesEnabled then
+            GuiManager.refreshSubtitleGrid( self, true )
+        else
+            GuiManager.refreshFmGrid( self, self.cl_currentSearch or "", true )
+        end
+    end
+end
+
 function GuiManager.cl_onInteract( self, char, state )
     if not state then
         return
+    end
+
+    if FmManager and FmManager.hasAntenna( self ) and self.cl_fmEnabled then
+        self.cl_fmEnabled = false
+        self.cl_fmCurrentTrack = nil
+        self.cl_lastFmUiKey = nil
+        if self.hasServerPlaybackSync then
+            self.network:sendToServer( "sv_changeFmMode", false )
+        end
+    end
+    self.cl_lastFmListSig = nil
+    self.cl_subtitleManualScrollAt = -math.huge
+    self.cl_subtitleScrollDragging = false
+    self.cl_guiSubtitlesTrackKey = nil
+
+    self.cl_currentSearch = ""
+    if Widgets.Header.Search then
+        Widgets.Header.Search.Caption = "#{SEARCH}"
     end
 
     self.cl_jsonGui = sm.jsonGui.createGui( { isInteractive = true, bNeedsCursor = true } )
@@ -534,58 +877,166 @@ function GuiManager.cl_onInteract( self, char, state )
     GuiManager.refreshTrackProgress( self )
     GuiManager.refreshVolumeGui( self )
     GuiManager.refreshSubtitleGui( self )
-    GuiManager.refreshPlaylistGrid( self )
-    GuiManager.refreshTrackGrid( self, "" )
+    GuiManager.refreshFmGui( self )
 
-    if self.interactable and ( self.maxChildCount or 0 ) > 0 then
-        SubTitle.Caption = #self.interactable:getChildren() .. " / " .. self.maxChildCount
-    else
-        SubTitle.Caption = "Music is always nearby"
+    if Widgets.Header.SubTitle then
+        if self.interactable and ( self.maxChildCount or 0 ) > 0 then
+            Widgets.Header.SubTitle.Caption = #self.interactable:getChildren() .. " / " .. self.maxChildCount
+        else
+            Widgets.Header.SubTitle.Caption = "Music is always nearby"
+        end
     end
-    
+
     local itemUuid = nil
     if self.tool and sm.exists( self.tool ) then
-        itemUuid = sm.uuid.new( "e2988014-1a09-4079-a498-7e3540d39d40" )
+        itemUuid = PORTABLE_RADIO_UUID
     elseif self.shape and sm.exists( self.shape ) then
         itemUuid = self.shape.uuid
     end
 
-    if itemUuid then
+    if itemUuid and Widgets.Header.Icon then
         local resource, group, name = sm.gui.getItemIconFromUuid( itemUuid )
-        Icon.ImageResource = resource or ""
-        Icon.ImageGroup = group or ""
-        Icon.ImageName = name or ""
+        Widgets.Header.Icon.ImageResource = resource or ""
+        Widgets.Header.Icon.ImageGroup = group or ""
+        Widgets.Header.Icon.ImageName = name or ""
     end
 
-    if TrackListWidget then
-        TrackListWidget.Visible = not self.cl_subtitlesEnabled
+    if Widgets.Views.TrackList then
+        Widgets.Views.TrackList.Visible = not self.cl_subtitlesEnabled
     end
-    if SubtitleHolderWidget then
-        SubtitleHolderWidget.Visible = self.cl_subtitlesEnabled and true or false
+    if Widgets.Views.SubtitleHolder then
+        Widgets.Views.SubtitleHolder.Visible = self.cl_subtitlesEnabled and true or false
     end
 
     if self.cl_subtitlesEnabled then
-        GuiManager.refreshSubtitleGrid( self )
+        GuiManager.refreshSubtitleGrid( self, true )
     else
         GuiManager.refreshPlaylistGrid( self )
-        GuiManager.refreshTrackGrid( self, "" )
+        GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "" )
     end
 
     self.cl_jsonGui:render( GUI_JSON )
 end
 
+function GuiManager.cl_onSearchPressed( self, name )
+    if Widgets.Header.Search and Widgets.Header.Search.Caption == "#{SEARCH}" then
+        Widgets.Header.Search.Caption = ""
+        self.cl_currentSearch = ""
+        GuiManager.refreshTrackGrid( self, "" )
+        if self.cl_jsonGui then
+            self.cl_jsonGui:render( GUI_JSON )
+        end
+    end
+end
+
 function GuiManager.cl_onSearchTextEdit( self, name, text )
-    GuiManager.refreshTrackGrid( self, text )
+    self.cl_currentSearch = trimSearchQuery( text )
+    GuiManager.refreshTrackGrid( self, self.cl_currentSearch )
 end
 
 function GuiManager.cl_onSearchTextEnter( self, name, text )
-    GuiManager.refreshTrackGrid( self, text )
+    self.cl_currentSearch = trimSearchQuery( text )
+    if self.cl_currentSearch == "" and Widgets.Header.Search then
+        Widgets.Header.Search.Caption = "#{SEARCH}"
+        if self.cl_jsonGui then
+            self.cl_jsonGui:render( GUI_JSON )
+        end
+    end
+    GuiManager.refreshTrackGrid( self, self.cl_currentSearch )
 end
 
 function GuiManager.cl_onUpdate( self, dt )
+    if self.cl_pendingRadioInfo and self.tracks then
+        local pending = self.cl_pendingRadioInfo
+        self.cl_pendingRadioInfo = nil
+        GuiManager.cl_updateRadioInfo( self, pending )
+    end
+
     self.cl_elapsedTime = ( self.cl_elapsedTime or 0 ) + dt
 
+    if self.cl_subtitleScrollDragging then
+        self.cl_subtitleManualScrollAt = self.cl_elapsedTime or 0
+    end
+
     local shouldPlay = getShouldPlay( self )
+
+    if self.cl_fmEnabled then
+        local actualPlay, signal = false, nil
+        if FmManager then
+            FmManager.clearSender( self )
+            actualPlay, signal = FmManager.updateReceiver( self, shouldPlay, dt, function()
+                if hasSpeakersSupport( self ) then
+                    SpeakerManager.destroy( self )
+                end
+            end )
+        end
+
+        if hasSpeakersSupport( self ) then
+            SpeakerManager.update( self, actualPlay )
+        end
+
+        local fmTrack = signal and signal.track or nil
+        local fmPos = self.cl_fmTrackPosition
+        if fmPos == nil then
+            fmPos = ( signal and signal.position ) or 0
+        end
+
+        GuiManager.updateSignsPlayback( self, actualPlay, fmTrack, fmPos )
+
+        if self.cl_jsonGui then
+            if FmManager then
+                local stations = FmManager.getStations()
+                local sigParts = {}
+                for _, st in ipairs( stations ) do
+                    local s = st.signal
+                    table.insert( sigParts, tostring( st.frequency ) .. ":" .. tostring( s and s.track ) .. ":" .. tostring( s and s.playState ) )
+                end
+                local listSig = table.concat( sigParts, "|" )
+                if listSig ~= self.cl_lastFmListSig then
+                    self.cl_lastFmListSig = listSig
+                    GuiManager.refreshFmGrid( self, self.cl_currentSearch or "", true )
+                end
+            end
+
+            local fmSigKey = tostring( self.cl_fmFrequency ) .. ":" .. tostring( fmTrack )
+            if fmSigKey ~= self.cl_lastFmUiKey then
+                self.cl_lastFmUiKey = fmSigKey
+                GuiManager.refreshPlaybackGui( self )
+            end
+
+            PlaybackControls.Progress.Handle.Visible = false
+            if self.cl_progressSlider and self.cl_progressSlider.widgets.progress then
+                self.cl_progressSlider.widgets.progress.Visible = false
+            end
+
+            if signal then
+                local info = TrackManager.getTrackInfo( self, signal.track )
+                local dur = info.Duration or 0
+                PlaybackControls.Progress.Time.Caption = dur > 0
+                    and ( TrackManager.formatTime( fmPos ) .. " / " .. TrackManager.formatTime( dur ) )
+                    or "LIVE"
+            else
+                PlaybackControls.Progress.Time.Caption = "No signal"
+            end
+
+            if self.cl_subtitlesEnabled then
+                if fmTrack ~= self.cl_guiSubtitlesTrackKey then
+                    self.cl_currentActiveSubIndex = nil
+                    self.cl_subtitleManualScrollAt = -math.huge
+                    GuiManager.refreshSubtitleGrid( self, true )
+                elseif actualPlay and self.cl_parsedSubtitles and #self.cl_parsedSubtitles > 0 then
+                    local currentIdx = findActiveSubtitleIndex( self.cl_parsedSubtitles, fmPos )
+                    if currentIdx ~= self.cl_currentActiveSubIndex then
+                        self.cl_currentActiveSubIndex = currentIdx
+                        GuiManager.refreshSubtitleGrid( self, false )
+                    end
+                end
+            end
+
+            self.cl_jsonGui:render( GUI_JSON )
+        end
+        return
+    end
 
     if shouldPlay and TrackManager.isValidEffect( self ) then
         if self.cl_effectJustStarted then
@@ -611,11 +1062,15 @@ function GuiManager.cl_onUpdate( self, dt )
 
     TrackManager.updateAudioEffect( self, shouldPlay )
 
+    if FmManager then
+        FmManager.cl_updateSender( self, shouldPlay )
+    end
+
     if hasSpeakersSupport( self ) then
         SpeakerManager.update( self, shouldPlay )
     end
 
-    GuiManager.updateSignsPlayback( self, shouldPlay )
+    GuiManager.updateSignsPlayback( self, shouldPlay, self.cl_currentAudio, self.cl_trackPosition or 0 )
 
     if not self.cl_jsonGui then
         return
@@ -624,20 +1079,11 @@ function GuiManager.cl_onUpdate( self, dt )
     GuiManager.refreshTrackProgress( self )
 
     if self.cl_jsonGui and self.cl_subtitlesEnabled and shouldPlay and self.cl_parsedSubtitles then
-        local currentIdx = nil
-        local currentPos = self.cl_trackPosition or 0
-        for i, cue in ipairs( self.cl_parsedSubtitles ) do
-            local startMs = cue.start or cue.startMs or 0
-            local endMs = cue["end"] or cue.endMs or 0
-            if currentPos >= startMs and currentPos <= endMs then
-                currentIdx = i
-                break
-            end
-        end
+        local currentIdx = findActiveSubtitleIndex( self.cl_parsedSubtitles, self.cl_trackPosition or 0 )
 
         if currentIdx ~= self.cl_currentActiveSubIndex then
             self.cl_currentActiveSubIndex = currentIdx
-            GuiManager.refreshSubtitleGrid( self )
+            GuiManager.refreshSubtitleGrid( self, false )
         end
     end
 
@@ -653,6 +1099,9 @@ function GuiManager.cl_onDestroy( self )
     self.cl_progressSlider = nil
     self.cl_seeking = false
     self.cl_lastUserSeekAt = -math.huge
+    self.cl_subtitleManualScrollAt = -math.huge
+    self.cl_subtitleScrollDragging = false
+    self.cl_guiSubtitlesTrackKey = nil
 end
 
 function GuiManager.cl_onClose( self )
@@ -664,6 +1113,9 @@ function GuiManager.cl_onClose( self )
     self.cl_progressSlider = nil
     self.cl_seeking = false
     self.cl_lastUserSeekAt = -math.huge
+    self.cl_subtitleManualScrollAt = -math.huge
+    self.cl_subtitleScrollDragging = false
+    self.cl_guiSubtitlesTrackKey = nil
 end
 
 function GuiManager.cl_onTrackScroll( self, _, scrollValue )
@@ -745,6 +1197,37 @@ function GuiManager.cl_onPlaylistClick( self, name )
     if playlist then
         self.cl_currentPlaylist = playlist.Key
 
+        if self.cl_fmEnabled then
+            self.cl_fmEnabled = false
+            self.cl_fmCurrentTrack = nil
+            self.cl_fmTrackPosition = nil
+            self.cl_lastFmUiKey = nil
+            self.cl_lastSignText = nil
+            self.cl_subtitlesTrackKey = nil
+            self.cl_guiSubtitlesTrackKey = nil
+            self.cl_subtitlesChecked = false
+            self.cl_currentActiveSubIndex = nil
+            TrackManager.destroyEffect( self )
+            if hasSpeakersSupport( self ) then
+                SpeakerManager.destroy( self )
+            end
+            if TrackManager.hasRealTrack( self ) then
+                TrackManager.createEffect( self, self.cl_currentAudio )
+            else
+                self.cl_playState = false
+            end
+            if self.hasServerPlaybackSync then
+                self.network:sendToServer( "sv_changeFmMode", false )
+                if not TrackManager.hasRealTrack( self ) then
+                    self.network:sendToServer( "sv_changePlayState", false )
+                end
+            end
+            GuiManager.refreshFmGui( self )
+            GuiManager.refreshPlayIcon( self )
+            GuiManager.refreshPlaybackGui( self )
+            GuiManager.refreshTrackProgress( self )
+        end
+
         if self.hasServerPlaybackSync then
             self.network:sendToServer( "sv_changePlaylist", playlist.Key )
         end
@@ -756,6 +1239,31 @@ end
 function GuiManager.cl_onTrackClick( self, name )
     local index = tonumber( string.match( name, "Button_(%d+)" ) )
     if not index then return end
+
+    if self.cl_fmEnabled then
+        local freq = self.cl_currentFmFreqs and self.cl_currentFmFreqs[ index ]
+        if freq == nil then return end
+
+        self.cl_fmFrequency = freq
+        self.cl_fmTrackPosition = nil
+        self.cl_lastSignText = nil
+        self.cl_subtitlesTrackKey = nil
+        self.cl_guiSubtitlesTrackKey = nil
+        self.cl_subtitlesChecked = false
+        self.cl_currentActiveSubIndex = nil
+        self.cl_subtitleManualScrollAt = -math.huge
+        self.cl_playState = true
+
+        if self.hasServerPlaybackSync then
+            self.network:sendToServer( "sv_changeFmFrequency", freq )
+            self.network:sendToServer( "sv_changePlayState", true )
+        end
+
+        GuiManager.refreshPlayIcon( self )
+        GuiManager.refreshPlaybackGui( self )
+        GuiManager.refreshFmGrid( self, self.cl_currentSearch or "", true )
+        return
+    end
 
     local trackKey = self.cl_currentTrackKeys and self.cl_currentTrackKeys[ index ]
     if not trackKey then return end
@@ -776,8 +1284,8 @@ function GuiManager.selectTrack( self, trackKey )
             SpeakerManager.update( self, shouldPlay )
         end
 
-        local info = TrackManager.getTrackInfo( self, trackKey )
-        sendTrackToSigns( self, shouldPlay and ( info.Name or trackKey ) or "" )
+        self.cl_lastSignText = nil
+        GuiManager.updateSignsPlayback( self, shouldPlay, trackKey, self.cl_trackPosition or 0 )
 
         if self.hasServerPlaybackSync then
             self.network:sendToServer( "sv_changePlayState", true )
@@ -791,7 +1299,7 @@ function GuiManager.selectTrack( self, trackKey )
         if hasSpeakersSupport( self ) then
             SpeakerManager.destroy( self )
         end
-        print( "(Custom Radio / Radio Mod) Track changed to: " .. tostring(trackKey) )
+        print( "(Custom Radio / Radio Mod) Track changed to: " .. tostring( trackKey ) )
     end )
 
     if not changed then
@@ -805,17 +1313,15 @@ function GuiManager.selectTrack( self, trackKey )
         SpeakerManager.update( self, shouldPlay )
     end
 
-    local info = TrackManager.getTrackInfo( self, trackKey )
-    local trackName = info.Name or trackKey
-
-    self.cl_subtitlesChecked = false
+    self.cl_subtitlesChecked = true
     self.cl_lastSignText = nil
+    self.cl_currentActiveSubIndex = nil
+    self.cl_subtitleManualScrollAt = -math.huge
+    self.cl_subtitleScrollDragging = false
+    self.cl_subtitlesTrackKey = trackKey
+    self.cl_guiSubtitlesTrackKey = nil
 
-    if shouldPlay then
-        sendTrackToSigns( self, trackName )
-    else
-        sendTrackToSigns( self, "" )
-    end
+    GuiManager.updateSignsPlayback( self, shouldPlay, trackKey, self.cl_trackPosition or 0 )
 
     if self.hasServerPlaybackSync then
         self.network:sendToServer( "sv_changeTrack", trackKey )
@@ -825,9 +1331,23 @@ function GuiManager.selectTrack( self, trackKey )
     GuiManager.refreshPlaybackGui( self )
     GuiManager.refreshPlayIcon( self )
     GuiManager.refreshTrackProgress( self )
+    if self.cl_jsonGui and self.cl_subtitlesEnabled then
+        GuiManager.refreshSubtitleGrid( self, true )
+    else
+        GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "", true )
+    end
 end
 
 function GuiManager.cl_onPlayClick( self )
+    if self.cl_fmEnabled then
+        self.cl_playState = not self.cl_playState
+        if self.hasServerPlaybackSync then
+            self.network:sendToServer( "sv_changePlayState", self.cl_playState )
+        end
+        GuiManager.refreshPlayIcon( self )
+        return
+    end
+
     local newState = not self.cl_playState
 
     if newState and not TrackManager.hasRealTrack( self ) then
@@ -846,12 +1366,8 @@ function GuiManager.cl_onPlayClick( self )
         SpeakerManager.update( self, shouldPlay )
     end
 
-    if shouldPlay and TrackManager.hasRealTrack( self ) then
-        local info = TrackManager.getTrackInfo( self, self.cl_currentAudio )
-        sendTrackToSigns( self, info.Name or self.cl_currentAudio )
-    else
-        sendTrackToSigns( self, "" )
-    end
+    self.cl_lastSignText = nil
+    GuiManager.updateSignsPlayback( self, shouldPlay, self.cl_currentAudio, self.cl_trackPosition or 0 )
 
     if self.hasServerPlaybackSync then
         self.network:sendToServer( "sv_changePlayState", newState )
@@ -888,12 +1404,54 @@ function GuiManager.cl_changeRepeatMode( self, mode )
     GuiManager.refreshRepeatIcon( self )
 end
 
-function GuiManager.cl_onFmClick( self, mode )
-    return
+function GuiManager.cl_onFmClick( self )
+    self.cl_fmEnabled = not self.cl_fmEnabled
+    self.cl_fmCurrentTrack = nil
+    self.cl_fmTrackPosition = nil
+    self.cl_lastFmUiKey = nil
+    self.cl_lastFmListSig = nil
+    self.cl_lastSignText = nil
+    self.cl_currentActiveSubIndex = nil
+    self.cl_subtitleManualScrollAt = -math.huge
+    self.cl_subtitleScrollDragging = false
+    self.cl_subtitlesTrackKey = nil
+    self.cl_guiSubtitlesTrackKey = nil
+    self.cl_subtitlesChecked = false
+
+    TrackManager.destroyEffect( self )
+    if hasSpeakersSupport( self ) then
+        SpeakerManager.destroy( self )
+    end
+
+    if not self.cl_fmEnabled then
+        if TrackManager.hasRealTrack( self ) then
+            TrackManager.createEffect( self, self.cl_currentAudio )
+        else
+            self.cl_playState = false
+        end
+    end
+
+    if self.hasServerPlaybackSync then
+        self.network:sendToServer( "sv_changeFmMode", self.cl_fmEnabled )
+        if not self.cl_fmEnabled and not TrackManager.hasRealTrack( self ) then
+            self.network:sendToServer( "sv_changePlayState", false )
+        end
+    end
+
+    GuiManager.refreshFmGui( self )
+    GuiManager.refreshSubtitleGui( self )
+    GuiManager.refreshPlayIcon( self )
+    GuiManager.refreshPlaybackGui( self )
+    GuiManager.refreshTrackProgress( self )
+    if self.cl_subtitlesEnabled then
+        GuiManager.refreshSubtitleGrid( self, true )
+    else
+        GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "" )
+    end
 end
 
 function GuiManager.cl_onHorizontalSliderHandlePressed( self, _, x, y, buttonId )
-    if not self.cl_progressSlider or not self.cl_jsonGui or ( self.cl_trackDuration or 0 ) <= 0 then
+    if self.cl_fmEnabled or not self.cl_progressSlider or not self.cl_jsonGui or ( self.cl_trackDuration or 0 ) <= 0 then
         return
     end
 
@@ -927,8 +1485,9 @@ function GuiManager.cl_onHorizontalSliderHandleReleased( self, _, x, y, buttonId
 
     self.cl_seeking = false
 end
- 
+
 function GuiManager.seekToTime( self, time )
+    self.cl_lastUserSeekAt = self.cl_elapsedTime or 0
     TrackManager.seekTo( self, time )
     if hasSpeakersSupport( self ) then
         SpeakerManager.seek( self, self.cl_trackPosition )
@@ -937,6 +1496,9 @@ function GuiManager.seekToTime( self, time )
     self.network:sendToServer( "sv_seekTrack", self.cl_trackPosition )
 
     GuiManager.refreshTrackProgress( self )
+    if self.cl_jsonGui and self.cl_subtitlesEnabled then
+        GuiManager.refreshSubtitleGrid( self, true )
+    end
 end
 
 function GuiManager.cl_seekTrack( self, positionMs )
@@ -946,27 +1508,34 @@ function GuiManager.cl_seekTrack( self, positionMs )
     end
 
     GuiManager.refreshTrackProgress( self )
+    if self.cl_jsonGui and self.cl_subtitlesEnabled then
+        GuiManager.refreshSubtitleGrid( self, true )
+    end
 end
 
-function GuiManager.sv_seekTrack( self, positionMs )
-    TrackManager.sv_seekTrack( self, positionMs )
+function GuiManager.sv_seekTrack( self, positionMs, player )
+    TrackManager.sv_seekTrack( self, positionMs, player )
 end
- 
+
 function GuiManager.sv_changeShuffle( self, state )
     TrackManager.sv_changeShuffle( self, state )
 end
- 
+
 function GuiManager.sv_changeRepeatMode( self, mode )
     TrackManager.sv_changeRepeatMode( self, mode )
 end
- 
+
 function GuiManager.cl_onBackClick( self )
+    if self.cl_fmEnabled then return end
+
     TrackManager.changeSound( self, -1, GuiManager.getActiveTracks( self ), function( track )
         GuiManager.selectTrack( self, track )
     end )
 end
 
 function GuiManager.cl_onNextClick( self )
+    if self.cl_fmEnabled then return end
+
     TrackManager.changeSound( self, 1, GuiManager.getActiveTracks( self ), function( track )
         GuiManager.selectTrack( self, track )
     end )
@@ -983,33 +1552,40 @@ end
 function GuiManager.cl_onSubtitleClick( self )
     self.cl_subtitlesEnabled = not self.cl_subtitlesEnabled
     self.cl_currentActiveSubIndex = nil
+    self.cl_subtitleManualScrollAt = -math.huge
+    self.cl_subtitleScrollDragging = false
 
-    if TrackListWidget then
-        TrackListWidget.Visible = not self.cl_subtitlesEnabled
+    if Widgets.Views.TrackList then
+        Widgets.Views.TrackList.Visible = not self.cl_subtitlesEnabled
     end
-    if SubtitleHolderWidget then
-        SubtitleHolderWidget.Visible = self.cl_subtitlesEnabled
+    if Widgets.Views.SubtitleHolder then
+        Widgets.Views.SubtitleHolder.Visible = self.cl_subtitlesEnabled
     end
 
     GuiManager.refreshSubtitleGui( self )
 
     if self.cl_subtitlesEnabled then
-        GuiManager.refreshSubtitleGrid( self )
+        GuiManager.refreshSubtitleGrid( self, true )
     else
         GuiManager.refreshPlaylistGrid( self )
-        GuiManager.refreshTrackGrid( self, "" )
+        GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "" )
     end
 end
 
 function GuiManager.cl_onSubtitleLineClick( self, name )
+    if self.cl_fmEnabled then
+        return
+    end
+
     local index = tonumber( string.match( name, "SubLine_(%d+)" ) )
     if not index or not self.cl_parsedSubtitles then return end
 
     local cue = self.cl_parsedSubtitles[ index ]
     if cue then
+        self.cl_subtitleManualScrollAt = -math.huge
+        self.cl_subtitleScrollDragging = false
         local targetMs = cue.start or cue.startMs or 0
         GuiManager.seekToTime( self, targetMs )
-        GuiManager.refreshSubtitleGrid( self )
     end
 end
 
@@ -1047,26 +1623,41 @@ end
 function GuiManager.cl_onSubtitleScroll( self, _, scrollValue )
     local grid = self.cl_gridViews[ "Subtitle" ]
     if grid then
+        self.cl_subtitleManualScrollAt = self.cl_elapsedTime or 0
         grid:handleScroll( scrollValue )
     end
 end
 
 function GuiManager.cl_onSubtitleScrollButtonPressed( self, _, x, y )
     local grid = self.cl_gridViews[ "Subtitle" ]
-    if grid then grid:handleScrollButtonPressed( x, y ) end
+    if grid then
+        self.cl_subtitleScrollDragging = true
+        self.cl_subtitleManualScrollAt = self.cl_elapsedTime or 0
+        grid:handleScrollButtonPressed( x, y )
+    end
 end
 
 function GuiManager.cl_onSubtitleScrollButtonReleased( self, _, x, y )
     local grid = self.cl_gridViews[ "Subtitle" ]
-    if grid then grid:handleScrollButtonReleased( x, y ) end
+    if grid then
+        self.cl_subtitleScrollDragging = false
+        self.cl_subtitleManualScrollAt = self.cl_elapsedTime or 0
+        grid:handleScrollButtonReleased( x, y )
+    end
 end
 
 function GuiManager.cl_onSubtitleScrollButtonDrag( self, _, x, y )
     local grid = self.cl_gridViews[ "Subtitle" ]
-    if grid then grid:handleScrollButtonDrag( x, y ) end
+    if grid then
+        self.cl_subtitleManualScrollAt = self.cl_elapsedTime or 0
+        grid:handleScrollButtonDrag( x, y )
+    end
 end
 
 function GuiManager.cl_onSubtitleScrollBarPressed( self, _, x, y )
     local grid = self.cl_gridViews[ "Subtitle" ]
-    if grid then grid:handleScrollBarPressed( x, y ) end
+    if grid then
+        self.cl_subtitleManualScrollAt = self.cl_elapsedTime or 0
+        grid:handleScrollBarPressed( x, y )
+    end
 end

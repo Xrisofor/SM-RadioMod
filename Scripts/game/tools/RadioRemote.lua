@@ -17,12 +17,6 @@ sm.tool.preloadRenderables( renderables )
 sm.tool.preloadRenderables( renderablesTp )
 sm.tool.preloadRenderables( renderablesFp )
 
-local CUSTOM_RADIO_UUIDS = {
-    ["d0ad87eb-22ef-41fb-8c39-002e7507d7e3"] = true, -- obj_custom_radio
-    ["f6b6faf5-2554-49cd-aa49-23af1a6cb2a3"] = true, -- obj_custom_small_radio
-    ["e2988014-1a09-4079-a498-7e3540d39d40"] = true  -- obj_tool_portable_radio
-}
-
 local function isCustomRadioShape( shape )
     return shape ~= nil and CUSTOM_RADIO_UUIDS[tostring( shape.uuid )] == true
 end

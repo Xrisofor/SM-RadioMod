@@ -1,5 +1,6 @@
 dofile( "$GAME_DATA/Scripts/game/AnimationUtil.lua" )
 dofile( "$SURVIVAL_DATA/Scripts/util.lua" )
+dofile( "$CONTENT_DATA/Scripts/game/managers/FmManager.lua" )
 dofile( "$CONTENT_DATA/Scripts/game/managers/SubtitleManager.lua" )
 dofile( "$CONTENT_DATA/Scripts/game/managers/GuiManager.lua" )
 dofile( "$CONTENT_DATA/Scripts/game/managers/TrackManager.lua" )
@@ -28,98 +29,34 @@ sm.tool.preloadRenderables( renderablesFp )
 
 function RadioPortable.server_onCreate( self )
     TrackManager.sv_onCreate( self )
-
-    self.storageSave = self.storage:load() or {}
-
-    local defaults = {
-        track = nil,
-        play_state = false,
-        play_speed = 1,
-        playlist = "All Tracks",
-        repeat_mode = REPEAT_NONE,
-        shuffle = false,
-        track_position = 0
-    }
-    for k, v in pairs( defaults ) do
-        if self.storageSave[k] == nil then
-            self.storageSave[k] = v
-        end
-    end
-
-    self.sv_audioName = self.storageSave.track
-    self.sv_playState = self.storageSave.play_state
-    self.sv_playSpeed = self.storageSave.play_speed
-    self.sv_playlist = self.storageSave.playlist
-    self.sv_repeatMode = self.storageSave.repeat_mode
-    self.sv_shuffle = self.storageSave.shuffle
-    self.sv_trackPosition = self.storageSave.track_position or 0
-    self.sv_positionSaveTimer = 0
 end
 
-function RadioPortable.server_onUnload( self )
-    if self.storageSave then
-        self.storageSave.track_position = math.floor( self.sv_trackPosition or 0 )
-        self.storage:save( self.storageSave )
-    end
+function RadioPortable.server_onSave( self )
+    TrackManager.sv_onSave( self )
 end
 
-function RadioPortable:server_onFixedUpdate( dt )
-    dt = dt or ( 1 / 40 )
-
-    if self.sv_playState and self.sv_audioName and self.sv_audioName ~= "" then
-        local speed = ( self.sv_playSpeed and self.sv_playSpeed > 0 ) and self.sv_playSpeed or 1
-        self.sv_trackPosition = ( self.sv_trackPosition or 0 ) + dt * 1000 * speed
-
-        local info = TrackManager.getTrackInfo( self, self.sv_audioName )
-        local duration = info.Duration or 0
-        if duration > 0 and self.sv_trackPosition > duration then
-            self.sv_trackPosition = duration
-        end
-
-        self.sv_positionSaveTimer = ( self.sv_positionSaveTimer or 0 ) + dt
-        if self.sv_positionSaveTimer >= 3 then
-            self.sv_positionSaveTimer = 0
-            self.storageSave.track_position = math.floor( self.sv_trackPosition )
-            self.storage:save( self.storageSave )
-        end
-    end
-end
-
-local SETTING_FIELD = {
-    track = "sv_audioName",
-    play_state = "sv_playState",
-    play_speed = "sv_playSpeed",
-    playlist = "sv_playlist",
-    repeat_mode = "sv_repeatMode",
-    shuffle = "sv_shuffle"
-}
-
-function RadioPortable:sv_updateSetting( key, value, clientFn )
-    if self.storageSave[key] ~= value then
-        self.storageSave[key] = value
-        self[SETTING_FIELD[key] or ( "sv_" .. key )] = value
-        self.storage:save( self.storageSave )
-        self.network:sendToClients( clientFn, value )
-    end
+function RadioPortable.server_onFixedUpdate( self, dt )
+    TrackManager.sv_onFixedUpdate( self, dt )
 end
 
 function RadioPortable.sv_changeTrack( self, trackKey )
-    if self.sv_audioName ~= trackKey then
-        self.sv_trackPosition = 0
-        self.storageSave.track_position = 0
-        self.storage:save( self.storageSave )
-    end
-    self:sv_updateSetting( "track", trackKey, "cl_changeTrack" )
+    TrackManager.sv_changeTrack( self, trackKey )
 end
 
 function RadioPortable.sv_changePlayState( self, state )
-    self.storageSave.track_position = math.floor( self.sv_trackPosition or 0 )
-    self.storage:save( self.storageSave )
-    self:sv_updateSetting( "play_state", state, "cl_changePlayState" )
+    TrackManager.sv_changePlayState( self, state )
 end
 
 function RadioPortable.sv_changePlaylist( self, playlistKey )
-    self:sv_updateSetting( "playlist", playlistKey, "cl_changePlaylist" )
+    TrackManager.sv_changePlaylist( self, playlistKey )
+end
+
+function RadioPortable.sv_changeFmMode( self, state )
+    TrackManager.sv_changeFmMode( self, state )
+end
+
+function RadioPortable.sv_changeFmFrequency( self, freq )
+    TrackManager.sv_changeFmFrequency( self, freq )
 end
 
 function RadioPortable.sv_changeRepeatMode( self, mode )
@@ -130,20 +67,12 @@ function RadioPortable.sv_changeShuffle( self, state )
     GuiManager.sv_changeShuffle( self, state )
 end
 
-function RadioPortable.sv_seekTrack( self, positionMs )
-    GuiManager.sv_seekTrack( self, positionMs )
+function RadioPortable.sv_seekTrack( self, positionMs, player )
+    GuiManager.sv_seekTrack( self, positionMs, player )
 end
 
 function RadioPortable.sv_getRadioInfo( self, _, player )
-    self.network:sendToClient( player, "cl_updateRadioInfo", {
-        track = self.sv_audioName,
-        playState = self.sv_playState,
-        playSpeed = self.sv_playSpeed,
-        playlist = self.sv_playlist,
-        repeatMode = self.sv_repeatMode,
-        shuffle = self.sv_shuffle,
-        position = self.sv_trackPosition or 0
-    } )
+    TrackManager.sv_getRadioInfo( self, player )
 end
 
 function RadioPortable.client_onCreate( self )
@@ -152,14 +81,7 @@ function RadioPortable.client_onCreate( self )
 
     TrackManager.cl_onCreate( self )
     GuiManager.cl_onCreate( self )
-
-    self.cl_playSpeed = 1
-    self.cl_trackPosition = 0
-    self.cl_trackDuration = 0
-    self.cl_elapsedTime = 0
-    self.cl_trackStartClock = 0
-    self.cl_trackStartRetries = 0
-    self.cl_pendingRadioInfo = nil
+    FmManager.cl_onCreate( self )
 
     self:loadAnimations()
 
@@ -171,66 +93,27 @@ function RadioPortable.client_onRefresh( self )
 end
 
 function RadioPortable.cl_updateRadioInfo( self, data )
-    if not self.tracks then
-        self.cl_pendingRadioInfo = data
-        return
-    end
-    self:applyRadioInfo( data )
-end
-
-function RadioPortable:applyRadioInfo( data )
-    self.cl_currentPlaylist = ( data.playlist and data.playlist ~= "" ) and data.playlist or "All Tracks"
-    self.cl_playSpeed = data.playSpeed or 1
-
-    TrackManager.setRepeatMode( self, data.repeatMode or REPEAT_NONE )
-    TrackManager.setShuffle( self, data.shuffle or false, GuiManager.getActiveTracks( self ) )
-
-    if data.track and data.track ~= "" then
-        TrackManager.changeTrack( self, data.track )
-    end
-
-    TrackManager.seekTo( self, data.position or 0 )
-    self.cl_playState = data.playState and true or false
-    TrackManager.updateAudioEffect( self, self.cl_playState )
-
-    if self.cl_jsonGui then
-        GuiManager.refreshPlaybackGui( self )
-        GuiManager.refreshPlayIcon( self )
-        GuiManager.refreshShuffleIcon( self )
-        GuiManager.refreshRepeatIcon( self )
-        GuiManager.refreshTrackProgress( self )
-        GuiManager.refreshPlaylistGrid( self )
-        GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "" )
-    end
+    GuiManager.cl_updateRadioInfo( self, data )
 end
 
 function RadioPortable.cl_changeTrack( self, newTrack )
-    if not newTrack or newTrack == "" then
-        return
-    end
-
-    local changed = TrackManager.changeTrack( self, newTrack )
-    if changed then
-        TrackManager.updateAudioEffect( self, self.cl_playState )
-        GuiManager.refreshPlaybackGui( self )
-        GuiManager.refreshTrackProgress( self )
-    end
+    GuiManager.cl_changeTrack( self, newTrack )
 end
 
 function RadioPortable.cl_changePlayState( self, newState )
-    self.cl_playState = newState and true or false
-    TrackManager.updateAudioEffect( self, self.cl_playState )
-    GuiManager.refreshPlayIcon( self )
+    GuiManager.cl_changePlayState( self, newState )
 end
 
 function RadioPortable.cl_changePlaylist( self, newPlaylist )
-    if newPlaylist and newPlaylist ~= "" then
-        self.cl_currentPlaylist = newPlaylist
-        if self.cl_shuffle then
-            TrackManager.rebuildShuffleQueue( self, GuiManager.getActiveTracks( self ) )
-        end
-        GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "" )
-    end
+    GuiManager.cl_changePlaylist( self, newPlaylist )
+end
+
+function RadioPortable.cl_changeFmMode( self, state )
+    GuiManager.cl_changeFmMode( self, state )
+end
+
+function RadioPortable.cl_changeFmFrequency( self, freq )
+    GuiManager.cl_changeFmFrequency( self, freq )
 end
 
 function RadioPortable.loadAnimations( self )
@@ -292,12 +175,6 @@ function RadioPortable.loadAnimations( self )
 end
 
 function RadioPortable.client_onUpdate( self, dt )
-    if self.cl_pendingRadioInfo and self.tracks then
-        local pending = self.cl_pendingRadioInfo
-        self.cl_pendingRadioInfo = nil
-        self:applyRadioInfo( pending )
-    end
-
     GuiManager.cl_onUpdate( self, dt )
 
     local isCrouching = self.tool:isCrouching()
@@ -367,19 +244,19 @@ function RadioPortable.client_onEquip( self )
     currentRenderablesFp = {}
 
     for _, v in pairs( renderablesTp ) do
-        currentRenderablesTp[#currentRenderablesTp + 1] = v
+        currentRenderablesTp[ #currentRenderablesTp + 1 ] = v
     end
 
     for _, v in pairs( renderablesFp ) do
-        currentRenderablesFp[#currentRenderablesFp + 1] = v
+        currentRenderablesFp[ #currentRenderablesFp + 1 ] = v
     end
 
     for _, v in pairs( renderables ) do
-        currentRenderablesTp[#currentRenderablesTp + 1] = v
+        currentRenderablesTp[ #currentRenderablesTp + 1 ] = v
     end
 
     for _, v in pairs( renderables ) do
-        currentRenderablesFp[#currentRenderablesFp + 1] = v
+        currentRenderablesFp[ #currentRenderablesFp + 1 ] = v
     end
 
     self.tool:setTpRenderables( currentRenderablesTp )
@@ -433,7 +310,6 @@ function RadioPortable.client_onEquippedUpdate( self, primaryState, secondarySta
         local success = sm.physics.raycast( rayStart, rayStart + rayDir * 7.5, character, bit.bor( sm.physics.filter.default, sm.physics.filter.areaTrigger ) )
 
         if success then
-            -- sm.gui.setCenterIcon( "Use" )
             local keyBindingText = sm.gui.getKeyBinding( "Create", true )
             sm.gui.setInteractionText( "", keyBindingText, "Use" )
 
@@ -494,6 +370,10 @@ end
 
 function RadioPortable.cl_onPlaylistScrollBarPressed( self, _, x, y )
     GuiManager.cl_onPlaylistScrollBarPressed( self, _, x, y )
+end
+
+function RadioPortable.cl_onSearchPressed( self, name, x, y, buttonId )
+    GuiManager.cl_onSearchPressed( self, name )
 end
 
 function RadioPortable.cl_onSearchTextEdit( self, name, text )
@@ -605,6 +485,7 @@ function RadioPortable.cl_onSubtitleLineClick( self, name )
 end
 
 function RadioPortable.client_onDestroy( self )
+    FmManager.cl_onDestroy( self )
     TrackManager.destroyEffect( self )
     GuiManager.cl_onDestroy( self )
 end

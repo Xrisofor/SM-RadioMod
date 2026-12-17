@@ -1,10 +1,9 @@
 SignManager = class()
 
-local SIGN_LIMITS = {
-    [tostring( sm.uuid.new( "4908ecfb-ec05-42c5-a02a-7675ccc3eb19" ) )] = 6,  -- obj_interactive_textsign_small
-    [tostring( sm.uuid.new( "a96232ef-2778-4c23-8a11-7cbc5b1de8b0" ) )] = 11, -- obj_interactive_textsign_large
-    [tostring( sm.uuid.new( "46d85e5b-353c-4f06-8fd8-b9ddd3443245" ) )] = 18  -- obj_interactive_textsign_extralarge
-}
+local SIGN_SCALE_MULTIPLIER = 0.65
+local cachedColors = {}
+local activeSince = {}
+local UV_SYNC_DELAY = 0.1
 
 local function utf8Sub( s, from, to )
     if not s or s == "" then return "" end
@@ -47,6 +46,203 @@ local function utf8Sub( s, from, to )
     return string.sub( s, byteStart, byteEnd )
 end
 
+local function utf8Chars( s )
+    local chars = {}
+    if not s or s == "" then return chars end
+
+    local len = string.len( s )
+    local p = 1
+    while p <= len do
+        local b = string.byte( s, p )
+        local charLen = 1
+        if b >= 240 then
+            charLen = 4
+        elseif b >= 224 then
+            charLen = 3
+        elseif b >= 192 then
+            charLen = 2
+        end
+
+        table.insert( chars, string.sub( s, p, p + charLen - 1 ) )
+        p = p + charLen
+    end
+
+    return chars
+end
+
+local function splitTextForSigns( text, signs )
+    local results = {}
+    for i = 1, #signs do
+        results[ i ] = ""
+    end
+
+    if not text or text == "" or #signs == 0 then
+        return results
+    end
+
+    local normalized = string.gsub( text, "\r\n", "\n" )
+    normalized = string.gsub( normalized, "\r", "\n" )
+
+    if #signs == 1 then
+        local single = string.gsub( normalized, "\n", " " )
+        single = string.match( single, "^%s*(.-)%s*$" ) or ""
+        results[ 1 ] = utf8Sub( single, 1, signs[ 1 ].limit )
+        return results
+    end
+
+    local signIdx = 1
+
+    for rawLine in string.gmatch( normalized .. "\n", "([^\n]*)\n" ) do
+        if signIdx > #signs then
+            break
+        end
+
+        local line = string.match( rawLine, "^%s*(.-)%s*$" ) or ""
+        if line ~= "" then
+            local current = ""
+            local currentLen = 0
+
+            for word in string.gmatch( line, "%S+" ) do
+                if signIdx > #signs then
+                    break
+                end
+
+                local wordChars = utf8Chars( word )
+                local wordLen = #wordChars
+                local limit = signs[ signIdx ].limit or 6
+                local needSpace = ( currentLen > 0 ) and 1 or 0
+
+                if currentLen + needSpace + wordLen <= limit then
+                    current = current .. ( needSpace == 1 and " " or "" ) .. word
+                    currentLen = currentLen + needSpace + wordLen
+                else
+                    if currentLen > 0 then
+                        results[ signIdx ] = current
+                        signIdx = signIdx + 1
+                        current = ""
+                        currentLen = 0
+
+                        if signIdx > #signs then
+                            break
+                        end
+                        limit = signs[ signIdx ].limit or 6
+                    end
+
+                    if wordLen > limit then
+                        local pos = 1
+                        while pos <= wordLen and signIdx <= #signs do
+                            limit = signs[ signIdx ].limit or 6
+                            local slice = table.concat( wordChars, "", pos, math.min( wordLen, pos + limit - 1 ) )
+                            pos = pos + limit
+
+                            if pos <= wordLen then
+                                results[ signIdx ] = slice
+                                signIdx = signIdx + 1
+                            else
+                                current = slice
+                                currentLen = #utf8Chars( slice )
+                            end
+                        end
+                    else
+                        current = word
+                        currentLen = wordLen
+                    end
+                end
+            end
+
+            if signIdx <= #signs and currentLen > 0 then
+                results[ signIdx ] = current
+                signIdx = signIdx + 1
+            end
+        end
+    end
+
+    return results
+end
+
+local function cacheSignColor( sign )
+    if sign and sign.interactable and sm.exists( sign.interactable ) and sign.cl and sign.cl.state and sign.cl.state.selected then
+        cachedColors[ sign.interactable.id ] = sign.cl.state.selected
+    end
+end
+
+function SignManager.sv_ensurePatch()
+    if not DigitalSign or DigitalSign._customRadioServerPatched then
+        return
+    end
+
+    DigitalSign._customRadioServerPatched = true
+
+    function DigitalSign.sv_customRadioSetText( sign, data )
+        local text = type( data ) == "table" and ( data.text or "" ) or ( data or "" )
+        local fallbackColor = type( data ) == "table" and data.fallbackColor or 1
+        local selected = ( sign.sv and sign.sv.saved and sign.sv.saved.selected ) or fallbackColor or 1
+
+        if sign.data and sign.data.maxTextLength then
+            text = utf8Sub( text, 1, sign.data.maxTextLength )
+        end
+
+        if sign.sv and sign.sv.saved and sign.sv.saved.text == text then
+            return
+        end
+
+        sign:sv_n_changeState( {
+            selected = selected,
+            text = text
+        } )
+    end
+end
+
+function SignManager.cl_ensurePatch( self )
+    if not DigitalSign or DigitalSign._customRadioPatched then
+        return
+    end
+
+    DigitalSign._customRadioPatched = true
+    local origUpdateLook = DigitalSign.cl_updateLook
+    local origUpdateUvFrame = DigitalSign.cl_updateUvFrame
+    local origOnClientDataUpdate = DigitalSign.client_onClientDataUpdate
+
+    function DigitalSign.client_onClientDataUpdate( sign, data )
+        origOnClientDataUpdate( sign, data )
+        cacheSignColor( sign )
+    end
+
+    function DigitalSign.cl_updateUvFrame( sign )
+        cacheSignColor( sign )
+        origUpdateUvFrame( sign )
+    end
+
+    function DigitalSign.cl_updateLook( sign )
+        if sign.cl and sign.cl.textWidth == nil and sign.cl_textLimit then
+            sign:cl_textLimit( ( sign.cl.state and sign.cl.state.text ) or "" )
+        end
+
+        cacheSignColor( sign )
+        origUpdateLook( sign )
+
+        if not sign.cl or not sign.cl.textEffect or not sm.exists( sign.cl.textEffect ) then
+            return
+        end
+
+        local parent = sign.interactable and sign.interactable:getSingleParent()
+        local parentShape = parent and parent:getShape()
+        if parentShape and CUSTOM_RADIO_UUIDS[ tostring( parentShape.uuid ) ] then
+            local scale = sm.vec3.new( sign.data.scale.x, sign.data.scale.y, sign.data.scale.z )
+            if ( sign.cl.textWidth or 0 ) > sign.data.maxTextWidth then
+                scale = scale * sign.data.oversizeScale
+            end
+            sign.cl.textEffect:setScale( scale * SIGN_SCALE_MULTIPLIER )
+        end
+    end
+
+    if self then
+        for _, entry in ipairs( SignManager.getConnectedSigns( self ) ) do
+            sm.event.sendToInteractable( entry.interactable, "cl_updateLook" )
+        end
+    end
+end
+
 function SignManager.isSignShape( shape )
     return shape ~= nil and SIGN_LIMITS[ tostring( shape.uuid ) ] ~= nil
 end
@@ -72,17 +268,60 @@ function SignManager.getConnectedSigns( self )
     return signs
 end
 
-function SignManager.cl_getSignsColors( self )
-    local colors = {}
+function SignManager.areSignsReady( self, now )
     local signs = SignManager.getConnectedSigns( self )
+    for _, entry in ipairs( signs ) do
+        local sign = entry.interactable
+        if not sign.active then
+            activeSince[ sign.id ] = nil
+            return false
+        end
+        local since = activeSince[ sign.id ]
+        if not since then
+            activeSince[ sign.id ] = now or 0
+            return false
+        end
+        if ( ( now or 0 ) - since ) < UV_SYNC_DELAY then
+            return false
+        end
+    end
+    return true
+end
+
+function SignManager.cl_getSignsColors( self, now )
+    SignManager.cl_ensurePatch( self )
+
+    local colors = {}
+    local hasPending = false
+    local signs = SignManager.getConnectedSigns( self )
+    local currentTime = now or 0
 
     for _, entry in ipairs( signs ) do
         local sign = entry.interactable
-        local frameIndex = sign:getUvFrameIndex()
-        colors[ sign.id ] = ( frameIndex and frameIndex > 0 ) and ( frameIndex + 1 ) or 1
+        if sign.active then
+            local since = activeSince[ sign.id ]
+            if not since then
+                activeSince[ sign.id ] = currentTime
+                hasPending = true
+            elseif ( currentTime - since ) < UV_SYNC_DELAY then
+                hasPending = true
+            else
+                local frameIndex = sign:getUvFrameIndex()
+                if frameIndex and frameIndex >= 0 then
+                    local color = frameIndex + 1
+                    cachedColors[ sign.id ] = color
+                    colors[ sign.id ] = color
+                else
+                    hasPending = true
+                end
+            end
+        else
+            activeSince[ sign.id ] = nil
+            hasPending = true
+        end
     end
 
-    return colors
+    return colors, hasPending
 end
 
 function SignManager.sv_updateSigns( self, data )
@@ -98,18 +337,25 @@ function SignManager.sv_updateSigns( self, data )
         return
     end
 
-    for _, entry in ipairs( signs ) do
+    SignManager.sv_ensurePatch()
+
+    local chunks = splitTextForSigns( text, signs )
+
+    for i, entry in ipairs( signs ) do
         local sign = entry.interactable
-        local currentColor = colors[ sign.id ] or 1
+        local knownColor = colors[ sign.id ]
+        local chunk = chunks[ i ] or ""
 
-        local trimmed = ""
-        if text and text ~= "" then
-            trimmed = utf8Sub( text, 1, entry.limit )
+        if DigitalSign and DigitalSign.sv_customRadioSetText then
+            sm.event.sendToInteractable( sign, "sv_customRadioSetText", {
+                text = chunk,
+                fallbackColor = knownColor or 1
+            } )
+        elseif knownColor ~= nil and text ~= nil and text ~= "" then
+            sm.event.sendToInteractable( sign, "sv_n_changeState", {
+                selected = knownColor,
+                text = chunk
+            } )
         end
-
-        sm.event.sendToInteractable( sign, "sv_n_changeState", {
-            selected = currentColor,
-            text = trimmed
-        } )
     end
 end
