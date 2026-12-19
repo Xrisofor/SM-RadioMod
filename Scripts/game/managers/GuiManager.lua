@@ -20,7 +20,9 @@ local MAX_TRACK_START_RETRIES = 6
 
 local PROGRESS_SLIDER_RESOLUTION = 1000
 local SEEK_SYNC_COOLDOWN = 0.6
-local SUBTITLE_AUTOSCROLL_COOLDOWN = 5.0
+local SUBTITLE_AUTOSCROLL_COOLDOWN = 12.0
+local SUBTITLE_SCROLL_SMOOTH_SPEED = 8.0
+local SUBTITLE_MANUAL_SCROLL_SMOOTH_SPEED = 16.0
 
 local Widgets = {
     Header = {
@@ -172,6 +174,43 @@ local function restoreGridScroll( grid, savedOffset )
     end
 end
 
+local function getSubtitleTargetOffset( grid, lineIndex )
+    if not grid or not grid.widgets or not grid.widgets.scrollView then
+        return 0
+    end
+
+    local minTop = grid.allowedScrollRange or 0
+    if minTop >= 0 then
+        return 0
+    end
+
+    local scrollView = grid.widgets.scrollView
+    local itemHeight = scrollView.GridItemSize.height
+    local targetTop = -math.max( 0, ( lineIndex - 3 ) * itemHeight )
+    return clamp( targetTop, minTop, 0 )
+end
+
+local function applySubtitleScrollOffset( grid, offset )
+    if not grid or not grid.widgets or not grid.widgets.scrollView then return end
+
+    local minTop = grid.allowedScrollRange or 0
+    if minTop >= 0 then
+        grid:resetScroll()
+        return
+    end
+
+    local clampedTop = clamp( offset or 0, minTop, 0 )
+    grid.widgets.scrollView.GridScrollOffset.top = round( clampedTop )
+
+    if grid.widgets.scrollButton then
+        if ( grid.scrollBarLength or 0 ) > 0 then
+            grid.widgets.scrollButton.y = math.floor( lerp( 0, grid.scrollBarLength, clampedTop / minTop ) )
+        else
+            grid.widgets.scrollButton.y = 0
+        end
+    end
+end
+
 function GuiManager.cl_onCreate( self )
     self.cl_jsonGui = nil
     self.cl_gridViews = {}
@@ -187,6 +226,9 @@ function GuiManager.cl_onCreate( self )
     self.cl_lastFmListSig = nil
     self.cl_subtitleManualScrollAt = -math.huge
     self.cl_subtitleScrollDragging = false
+    self.cl_subtitleScrollCurrent = nil
+    self.cl_subtitleScrollTarget = nil
+    self.cl_subtitleManualTarget = nil
     self.cl_subtitlesTrackKey = nil
     self.cl_guiSubtitlesTrackKey = nil
 end
@@ -350,25 +392,24 @@ function GuiManager.refreshFmGrid( self, filterQuery, keepScroll )
     end
 end
 
-function GuiManager.scrollSubtitleToLine( self, lineIndex )
+function GuiManager.scrollSubtitleToLine( self, lineIndex, instant )
     local grid = self.cl_gridViews[ "Subtitle" ]
     if not grid or not grid.widgets or not grid.widgets.scrollView then return end
 
     local minTop = grid.allowedScrollRange or 0
     if minTop >= 0 then
+        self.cl_subtitleScrollTarget = 0
+        self.cl_subtitleScrollCurrent = 0
         grid:resetScroll()
         return
     end
 
-    local scrollView = grid.widgets.scrollView
-    local itemHeight = scrollView.GridItemSize.height
-    local targetTop = -math.max( 0, ( lineIndex - 3 ) * itemHeight )
-    local clampedTop = clamp( targetTop, minTop, 0 )
+    local targetTop = getSubtitleTargetOffset( grid, lineIndex )
+    self.cl_subtitleScrollTarget = targetTop
 
-    scrollView.GridScrollOffset.top = clampedTop
-
-    if grid.widgets.scrollButton and ( grid.scrollBarLength or 0 ) > 0 then
-        grid.widgets.scrollButton.y = math.floor( lerp( 0, grid.scrollBarLength, clampedTop / minTop ) )
+    if instant or self.cl_subtitleScrollCurrent == nil then
+        self.cl_subtitleScrollCurrent = targetTop
+        applySubtitleScrollOffset( grid, targetTop )
     end
 end
 
@@ -387,6 +428,108 @@ local function findActiveSubtitleIndex( subtitles, currentPos )
     end
 
     return activeIndex
+end
+
+local function findScrollTargetSubtitleIndex( subtitles, currentPos )
+    if not subtitles or #subtitles == 0 then
+        return nil
+    end
+
+    local activeIndex = nil
+    local lastPassedIndex = nil
+    for index, cue in ipairs( subtitles ) do
+        local startMs = cue.start or cue.startMs or 0
+        local endMs = cue[ "end" ] or cue.endMs or 0
+        if currentPos >= startMs and currentPos <= endMs then
+            activeIndex = index
+        elseif currentPos > endMs then
+            lastPassedIndex = index
+        end
+    end
+
+    return activeIndex or lastPassedIndex
+end
+
+local function updateSubtitleScroll( self, dt, subtitles, currentPos, isPlaying )
+    local grid = self.cl_gridViews[ "Subtitle" ]
+    if not grid or not grid.widgets or not grid.widgets.scrollView then
+        return
+    end
+
+    if not subtitles or #subtitles == 0 then
+        return
+    end
+
+    local minTop = grid.allowedScrollRange or 0
+    if minTop >= 0 then
+        self.cl_subtitleScrollCurrent = 0
+        self.cl_subtitleScrollTarget = 0
+        self.cl_subtitleManualTarget = nil
+        return
+    end
+
+    if self.cl_subtitleScrollDragging then
+        self.cl_subtitleManualScrollAt = self.cl_elapsedTime or 0
+        self.cl_subtitleManualTarget = nil
+        self.cl_subtitleScrollTarget = nil
+        self.cl_subtitleScrollCurrent = getGridScroll( grid )
+        return
+    end
+
+    local manualScrollAge = ( self.cl_elapsedTime or 0 ) - ( self.cl_subtitleManualScrollAt or -math.huge )
+    if manualScrollAge < SUBTITLE_AUTOSCROLL_COOLDOWN then
+        self.cl_subtitleScrollTarget = nil
+
+        if self.cl_subtitleManualTarget ~= nil then
+            local current = self.cl_subtitleScrollCurrent
+            if current == nil then
+                current = getGridScroll( grid )
+            end
+
+            local diff = self.cl_subtitleManualTarget - current
+            if math.abs( diff ) <= 0.5 then
+                current = self.cl_subtitleManualTarget
+                self.cl_subtitleManualTarget = nil
+            else
+                local alpha = 1 - math.exp( -SUBTITLE_MANUAL_SCROLL_SMOOTH_SPEED * dt )
+                current = lerp( current, self.cl_subtitleManualTarget, alpha )
+            end
+
+            self.cl_subtitleScrollCurrent = current
+            applySubtitleScrollOffset( grid, current )
+        else
+            self.cl_subtitleScrollCurrent = getGridScroll( grid )
+        end
+        return
+    end
+
+    self.cl_subtitleManualTarget = nil
+
+    if isPlaying then
+        local scrollTargetIndex = findScrollTargetSubtitleIndex( subtitles, currentPos )
+        self.cl_subtitleScrollTarget = scrollTargetIndex and getSubtitleTargetOffset( grid, scrollTargetIndex ) or 0
+    end
+
+    if self.cl_subtitleScrollTarget ~= nil then
+        local current = self.cl_subtitleScrollCurrent
+        if current == nil then
+            current = getGridScroll( grid )
+        end
+
+        local diff = self.cl_subtitleScrollTarget - current
+        if math.abs( diff ) <= 0.5 then
+            current = self.cl_subtitleScrollTarget
+            if not isPlaying then
+                self.cl_subtitleScrollTarget = nil
+            end
+        else
+            local alpha = 1 - math.exp( -SUBTITLE_SCROLL_SMOOTH_SPEED * dt )
+            current = lerp( current, self.cl_subtitleScrollTarget, alpha )
+        end
+
+        self.cl_subtitleScrollCurrent = current
+        applySubtitleScrollOffset( grid, current )
+    end
 end
 
 local function ensureSubtitlesLoaded( self, trackKey )
@@ -411,11 +554,14 @@ local function ensureSubtitlesLoaded( self, trackKey )
     end
 end
 
-function GuiManager.refreshSubtitleGrid( self, forceAutoScroll )
+function GuiManager.refreshSubtitleGrid( self, forceAutoScroll, instant )
     local grid = self.cl_gridViews[ "Subtitle" ]
     if not grid then return end
 
-    local savedOffset = getGridScroll( grid )
+    local savedOffset = self.cl_subtitleScrollCurrent
+    if savedOffset == nil then
+        savedOffset = getGridScroll( grid )
+    end
 
     grid:clearGrid()
 
@@ -440,6 +586,9 @@ function GuiManager.refreshSubtitleGrid( self, forceAutoScroll )
 
     if #subtitles == 0 then
         self.cl_currentActiveSubIndex = nil
+        self.cl_subtitleScrollTarget = nil
+        self.cl_subtitleManualTarget = nil
+        self.cl_subtitleScrollCurrent = 0
         SubtitleItem.Button.Name = "Sub_Empty"
         SubtitleItem.Text.Caption = "No subtitles available for this track"
         SubtitleItem.Text.FontName = "SM_HeaderMedium"
@@ -450,6 +599,7 @@ function GuiManager.refreshSubtitleGrid( self, forceAutoScroll )
     end
 
     local activeIndex = findActiveSubtitleIndex( subtitles, currentPos )
+    local scrollTargetIndex = activeIndex or findScrollTargetSubtitleIndex( subtitles, currentPos )
 
     for index, cue in ipairs( subtitles ) do
         local isActive = ( index == activeIndex )
@@ -474,14 +624,18 @@ function GuiManager.refreshSubtitleGrid( self, forceAutoScroll )
     local allowAutoScroll = forceAutoScroll or ( not self.cl_subtitleScrollDragging and manualScrollAge >= SUBTITLE_AUTOSCROLL_COOLDOWN )
 
     if allowAutoScroll then
-        if activeIndex then
-            GuiManager.scrollSubtitleToLine( self, activeIndex )
-        elseif currentPos == 0 then
-            grid:resetScroll()
+        self.cl_subtitleManualTarget = nil
+        local targetTop = scrollTargetIndex and getSubtitleTargetOffset( grid, scrollTargetIndex ) or 0
+        self.cl_subtitleScrollTarget = targetTop
+
+        if instant or self.cl_subtitleScrollCurrent == nil then
+            self.cl_subtitleScrollCurrent = targetTop
+            applySubtitleScrollOffset( grid, targetTop )
         else
             restoreGridScroll( grid, savedOffset )
         end
     else
+        self.cl_subtitleScrollTarget = nil
         restoreGridScroll( grid, savedOffset )
     end
 end
@@ -673,6 +827,9 @@ function GuiManager.cl_updateRadioInfo( self, data )
         self.cl_currentActiveSubIndex = nil
         self.cl_subtitleManualScrollAt = -math.huge
         self.cl_subtitleScrollDragging = false
+        self.cl_subtitleScrollCurrent = nil
+        self.cl_subtitleScrollTarget = nil
+        self.cl_subtitleManualTarget = nil
         self.cl_subtitlesTrackKey = nil
         self.cl_guiSubtitlesTrackKey = nil
         self.cl_subtitlesChecked = false
@@ -685,7 +842,7 @@ function GuiManager.cl_updateRadioInfo( self, data )
             GuiManager.refreshFmGui( self )
             GuiManager.refreshSubtitleGui( self )
             if self.cl_subtitlesEnabled then
-                GuiManager.refreshSubtitleGrid( self, true )
+                GuiManager.refreshSubtitleGrid( self, true, true )
             else
                 GuiManager.refreshPlaylistGrid( self )
                 GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "", true )
@@ -702,6 +859,9 @@ function GuiManager.cl_changeTrack( self, newTrack )
         self.cl_currentActiveSubIndex = nil
         self.cl_subtitleManualScrollAt = -math.huge
         self.cl_subtitleScrollDragging = false
+        self.cl_subtitleScrollCurrent = nil
+        self.cl_subtitleScrollTarget = nil
+        self.cl_subtitleManualTarget = nil
         self.cl_subtitlesTrackKey = newTrack
         self.cl_guiSubtitlesTrackKey = nil
         if not self.cl_fmEnabled then
@@ -711,7 +871,7 @@ function GuiManager.cl_changeTrack( self, newTrack )
             GuiManager.refreshPlaybackGui( self )
             GuiManager.refreshTrackProgress( self )
             if self.cl_subtitlesEnabled and not self.cl_fmEnabled then
-                GuiManager.refreshSubtitleGrid( self, true )
+                GuiManager.refreshSubtitleGrid( self, true, true )
             else
                 GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "", true )
             end
@@ -754,6 +914,9 @@ function GuiManager.cl_changeFmMode( self, state )
     self.cl_currentActiveSubIndex = nil
     self.cl_subtitleManualScrollAt = -math.huge
     self.cl_subtitleScrollDragging = false
+    self.cl_subtitleScrollCurrent = nil
+    self.cl_subtitleScrollTarget = nil
+    self.cl_subtitleManualTarget = nil
     self.cl_subtitlesTrackKey = nil
     self.cl_guiSubtitlesTrackKey = nil
     self.cl_subtitlesChecked = false
@@ -773,7 +936,7 @@ function GuiManager.cl_changeFmMode( self, state )
         GuiManager.refreshPlaybackGui( self )
         GuiManager.refreshTrackProgress( self )
         if self.cl_subtitlesEnabled then
-            GuiManager.refreshSubtitleGrid( self, true )
+            GuiManager.refreshSubtitleGrid( self, true, true )
         else
             GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "" )
         end
@@ -787,13 +950,16 @@ function GuiManager.cl_changeFmFrequency( self, freq )
     self.cl_lastSignText = nil
     self.cl_currentActiveSubIndex = nil
     self.cl_subtitleManualScrollAt = -math.huge
+    self.cl_subtitleScrollCurrent = nil
+    self.cl_subtitleScrollTarget = nil
+    self.cl_subtitleManualTarget = nil
     self.cl_subtitlesTrackKey = nil
     self.cl_guiSubtitlesTrackKey = nil
     self.cl_subtitlesChecked = false
     if self.cl_jsonGui and self.cl_fmEnabled then
         GuiManager.refreshPlaybackGui( self )
         if self.cl_subtitlesEnabled then
-            GuiManager.refreshSubtitleGrid( self, true )
+            GuiManager.refreshSubtitleGrid( self, true, true )
         else
             GuiManager.refreshFmGrid( self, self.cl_currentSearch or "", true )
         end
@@ -816,6 +982,9 @@ function GuiManager.cl_onInteract( self, char, state )
     self.cl_lastFmListSig = nil
     self.cl_subtitleManualScrollAt = -math.huge
     self.cl_subtitleScrollDragging = false
+    self.cl_subtitleScrollCurrent = nil
+    self.cl_subtitleScrollTarget = nil
+    self.cl_subtitleManualTarget = nil
     self.cl_guiSubtitlesTrackKey = nil
 
     self.cl_currentSearch = ""
@@ -909,7 +1078,7 @@ function GuiManager.cl_onInteract( self, char, state )
     end
 
     if self.cl_subtitlesEnabled then
-        GuiManager.refreshSubtitleGrid( self, true )
+        GuiManager.refreshSubtitleGrid( self, true, true )
     else
         GuiManager.refreshPlaylistGrid( self )
         GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "" )
@@ -1023,14 +1192,18 @@ function GuiManager.cl_onUpdate( self, dt )
                 if fmTrack ~= self.cl_guiSubtitlesTrackKey then
                     self.cl_currentActiveSubIndex = nil
                     self.cl_subtitleManualScrollAt = -math.huge
-                    GuiManager.refreshSubtitleGrid( self, true )
+                    self.cl_subtitleScrollCurrent = nil
+                    self.cl_subtitleScrollTarget = nil
+                    self.cl_subtitleManualTarget = nil
+                    GuiManager.refreshSubtitleGrid( self, true, true )
                 elseif actualPlay and self.cl_parsedSubtitles and #self.cl_parsedSubtitles > 0 then
                     local currentIdx = findActiveSubtitleIndex( self.cl_parsedSubtitles, fmPos )
                     if currentIdx ~= self.cl_currentActiveSubIndex then
                         self.cl_currentActiveSubIndex = currentIdx
-                        GuiManager.refreshSubtitleGrid( self, false )
+                        GuiManager.refreshSubtitleGrid( self, false, false )
                     end
                 end
+                updateSubtitleScroll( self, dt, self.cl_parsedSubtitles, fmPos, actualPlay )
             end
 
             self.cl_jsonGui:render( GUI_JSON )
@@ -1078,13 +1251,16 @@ function GuiManager.cl_onUpdate( self, dt )
 
     GuiManager.refreshTrackProgress( self )
 
-    if self.cl_jsonGui and self.cl_subtitlesEnabled and shouldPlay and self.cl_parsedSubtitles then
-        local currentIdx = findActiveSubtitleIndex( self.cl_parsedSubtitles, self.cl_trackPosition or 0 )
+    if self.cl_subtitlesEnabled then
+        if shouldPlay and self.cl_parsedSubtitles then
+            local currentIdx = findActiveSubtitleIndex( self.cl_parsedSubtitles, self.cl_trackPosition or 0 )
 
-        if currentIdx ~= self.cl_currentActiveSubIndex then
-            self.cl_currentActiveSubIndex = currentIdx
-            GuiManager.refreshSubtitleGrid( self, false )
+            if currentIdx ~= self.cl_currentActiveSubIndex then
+                self.cl_currentActiveSubIndex = currentIdx
+                GuiManager.refreshSubtitleGrid( self, false, false )
+            end
         end
+        updateSubtitleScroll( self, dt, self.cl_parsedSubtitles, self.cl_trackPosition or 0, shouldPlay )
     end
 
     self.cl_jsonGui:render( GUI_JSON )
@@ -1101,6 +1277,9 @@ function GuiManager.cl_onDestroy( self )
     self.cl_lastUserSeekAt = -math.huge
     self.cl_subtitleManualScrollAt = -math.huge
     self.cl_subtitleScrollDragging = false
+    self.cl_subtitleScrollCurrent = nil
+    self.cl_subtitleScrollTarget = nil
+    self.cl_subtitleManualTarget = nil
     self.cl_guiSubtitlesTrackKey = nil
 end
 
@@ -1115,6 +1294,9 @@ function GuiManager.cl_onClose( self )
     self.cl_lastUserSeekAt = -math.huge
     self.cl_subtitleManualScrollAt = -math.huge
     self.cl_subtitleScrollDragging = false
+    self.cl_subtitleScrollCurrent = nil
+    self.cl_subtitleScrollTarget = nil
+    self.cl_subtitleManualTarget = nil
     self.cl_guiSubtitlesTrackKey = nil
 end
 
@@ -1207,6 +1389,9 @@ function GuiManager.cl_onPlaylistClick( self, name )
             self.cl_guiSubtitlesTrackKey = nil
             self.cl_subtitlesChecked = false
             self.cl_currentActiveSubIndex = nil
+            self.cl_subtitleScrollCurrent = nil
+            self.cl_subtitleScrollTarget = nil
+            self.cl_subtitleManualTarget = nil
             TrackManager.destroyEffect( self )
             if hasSpeakersSupport( self ) then
                 SpeakerManager.destroy( self )
@@ -1252,6 +1437,9 @@ function GuiManager.cl_onTrackClick( self, name )
         self.cl_subtitlesChecked = false
         self.cl_currentActiveSubIndex = nil
         self.cl_subtitleManualScrollAt = -math.huge
+        self.cl_subtitleScrollCurrent = nil
+        self.cl_subtitleScrollTarget = nil
+        self.cl_subtitleManualTarget = nil
         self.cl_playState = true
 
         if self.hasServerPlaybackSync then
@@ -1318,6 +1506,9 @@ function GuiManager.selectTrack( self, trackKey )
     self.cl_currentActiveSubIndex = nil
     self.cl_subtitleManualScrollAt = -math.huge
     self.cl_subtitleScrollDragging = false
+    self.cl_subtitleScrollCurrent = nil
+    self.cl_subtitleScrollTarget = nil
+    self.cl_subtitleManualTarget = nil
     self.cl_subtitlesTrackKey = trackKey
     self.cl_guiSubtitlesTrackKey = nil
 
@@ -1332,7 +1523,7 @@ function GuiManager.selectTrack( self, trackKey )
     GuiManager.refreshPlayIcon( self )
     GuiManager.refreshTrackProgress( self )
     if self.cl_jsonGui and self.cl_subtitlesEnabled then
-        GuiManager.refreshSubtitleGrid( self, true )
+        GuiManager.refreshSubtitleGrid( self, true, true )
     else
         GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "", true )
     end
@@ -1414,6 +1605,9 @@ function GuiManager.cl_onFmClick( self )
     self.cl_currentActiveSubIndex = nil
     self.cl_subtitleManualScrollAt = -math.huge
     self.cl_subtitleScrollDragging = false
+    self.cl_subtitleScrollCurrent = nil
+    self.cl_subtitleScrollTarget = nil
+    self.cl_subtitleManualTarget = nil
     self.cl_subtitlesTrackKey = nil
     self.cl_guiSubtitlesTrackKey = nil
     self.cl_subtitlesChecked = false
@@ -1444,7 +1638,7 @@ function GuiManager.cl_onFmClick( self )
     GuiManager.refreshPlaybackGui( self )
     GuiManager.refreshTrackProgress( self )
     if self.cl_subtitlesEnabled then
-        GuiManager.refreshSubtitleGrid( self, true )
+        GuiManager.refreshSubtitleGrid( self, true, true )
     else
         GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "" )
     end
@@ -1497,7 +1691,9 @@ function GuiManager.seekToTime( self, time )
 
     GuiManager.refreshTrackProgress( self )
     if self.cl_jsonGui and self.cl_subtitlesEnabled then
-        GuiManager.refreshSubtitleGrid( self, true )
+        self.cl_subtitleManualScrollAt = -math.huge
+        self.cl_subtitleManualTarget = nil
+        GuiManager.refreshSubtitleGrid( self, true, false )
     end
 end
 
@@ -1509,7 +1705,7 @@ function GuiManager.cl_seekTrack( self, positionMs )
 
     GuiManager.refreshTrackProgress( self )
     if self.cl_jsonGui and self.cl_subtitlesEnabled then
-        GuiManager.refreshSubtitleGrid( self, true )
+        GuiManager.refreshSubtitleGrid( self, false, false )
     end
 end
 
@@ -1554,6 +1750,9 @@ function GuiManager.cl_onSubtitleClick( self )
     self.cl_currentActiveSubIndex = nil
     self.cl_subtitleManualScrollAt = -math.huge
     self.cl_subtitleScrollDragging = false
+    self.cl_subtitleScrollCurrent = nil
+    self.cl_subtitleScrollTarget = nil
+    self.cl_subtitleManualTarget = nil
 
     if Widgets.Views.TrackList then
         Widgets.Views.TrackList.Visible = not self.cl_subtitlesEnabled
@@ -1565,7 +1764,7 @@ function GuiManager.cl_onSubtitleClick( self )
     GuiManager.refreshSubtitleGui( self )
 
     if self.cl_subtitlesEnabled then
-        GuiManager.refreshSubtitleGrid( self, true )
+        GuiManager.refreshSubtitleGrid( self, true, true )
     else
         GuiManager.refreshPlaylistGrid( self )
         GuiManager.refreshTrackGrid( self, self.cl_currentSearch or "" )
@@ -1584,6 +1783,7 @@ function GuiManager.cl_onSubtitleLineClick( self, name )
     if cue then
         self.cl_subtitleManualScrollAt = -math.huge
         self.cl_subtitleScrollDragging = false
+        self.cl_subtitleManualTarget = nil
         local targetMs = cue.start or cue.startMs or 0
         GuiManager.seekToTime( self, targetMs )
     end
@@ -1624,7 +1824,21 @@ function GuiManager.cl_onSubtitleScroll( self, _, scrollValue )
     local grid = self.cl_gridViews[ "Subtitle" ]
     if grid then
         self.cl_subtitleManualScrollAt = self.cl_elapsedTime or 0
+
+        local prevVisual = self.cl_subtitleScrollCurrent
+        if prevVisual == nil then
+            prevVisual = getGridScroll( grid )
+        end
+
+        if self.cl_subtitleManualTarget ~= nil then
+            restoreGridScroll( grid, self.cl_subtitleManualTarget )
+        end
+
         grid:handleScroll( scrollValue )
+        self.cl_subtitleManualTarget = getGridScroll( grid )
+        self.cl_subtitleScrollTarget = nil
+        self.cl_subtitleScrollCurrent = prevVisual
+        restoreGridScroll( grid, prevVisual )
     end
 end
 
@@ -1633,7 +1847,10 @@ function GuiManager.cl_onSubtitleScrollButtonPressed( self, _, x, y )
     if grid then
         self.cl_subtitleScrollDragging = true
         self.cl_subtitleManualScrollAt = self.cl_elapsedTime or 0
+        self.cl_subtitleManualTarget = nil
+        self.cl_subtitleScrollTarget = nil
         grid:handleScrollButtonPressed( x, y )
+        self.cl_subtitleScrollCurrent = getGridScroll( grid )
     end
 end
 
@@ -1642,7 +1859,10 @@ function GuiManager.cl_onSubtitleScrollButtonReleased( self, _, x, y )
     if grid then
         self.cl_subtitleScrollDragging = false
         self.cl_subtitleManualScrollAt = self.cl_elapsedTime or 0
+        self.cl_subtitleManualTarget = nil
+        self.cl_subtitleScrollTarget = nil
         grid:handleScrollButtonReleased( x, y )
+        self.cl_subtitleScrollCurrent = getGridScroll( grid )
     end
 end
 
@@ -1650,7 +1870,10 @@ function GuiManager.cl_onSubtitleScrollButtonDrag( self, _, x, y )
     local grid = self.cl_gridViews[ "Subtitle" ]
     if grid then
         self.cl_subtitleManualScrollAt = self.cl_elapsedTime or 0
+        self.cl_subtitleManualTarget = nil
+        self.cl_subtitleScrollTarget = nil
         grid:handleScrollButtonDrag( x, y )
+        self.cl_subtitleScrollCurrent = getGridScroll( grid )
     end
 end
 
@@ -1658,6 +1881,9 @@ function GuiManager.cl_onSubtitleScrollBarPressed( self, _, x, y )
     local grid = self.cl_gridViews[ "Subtitle" ]
     if grid then
         self.cl_subtitleManualScrollAt = self.cl_elapsedTime or 0
+        self.cl_subtitleManualTarget = nil
+        self.cl_subtitleScrollTarget = nil
         grid:handleScrollBarPressed( x, y )
+        self.cl_subtitleScrollCurrent = getGridScroll( grid )
     end
 end

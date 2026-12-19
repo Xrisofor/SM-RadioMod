@@ -5,6 +5,7 @@ Cache
 **.cache/
 **.unsaved/
 **.user/
+FMOD/**/Build/**
 
 # macOS
 .DS_Store
