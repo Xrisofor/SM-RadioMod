@@ -11,7 +11,6 @@ CustomRadioSpeaker.colorHighlight = sm.color.new( 0x864ff2ff )
 CustomRadioSpeaker.connectionInput = sm.interactable.connectionType.logic
 
 local DRIFT_THRESHOLD_MS = 500
-local END_MARGIN_MS = 300
 local MIN_PLAYED_MS = 1000
 
 function CustomRadioSpeaker.client_onCreate( self )
@@ -30,13 +29,19 @@ end
 function CustomRadioSpeaker.client_onFixedUpdate( self, timeStep )
     local parent = self.interactable:getSingleParent()
     if not sm.exists( parent ) then
-        self:remote_radio_controller_destroy()
+        if self.cl_currentAudio ~= nil or self.cl_playState or TrackManager.isValidEffect( self ) then
+            self:remote_radio_controller_destroy()
+        end
         return
     end
 
     if self.cl_playState and TrackManager.isValidEffect( self ) then
         self.cl_trackPosition = ( self.cl_trackPosition or 0 ) + ( timeStep or ( 1 / 40 ) ) * 1000
     end
+end
+
+function CustomRadioSpeaker.client_onDestroy( self )
+    TrackManager.destroyEffect( self )
 end
 
 function CustomRadioSpeaker:cl_startEffect( position )
@@ -61,16 +66,12 @@ function CustomRadioSpeaker.remote_radio_controller( self, params )
     local newState = params[ "currentPlayState" ]
     local newPosition = params[ "currentPosition" ] or 0
     local newVolume = params[ "volume" ]
-    local duration = params[ "duration" ] or 0
 
     if newVolume ~= nil then
         self.cl_volume = newVolume
-        self.cl_isMuted = false
     end
 
-    local trackChanged = newAudio ~= self.cl_currentAudio
-
-    if trackChanged then
+    if newAudio ~= self.cl_currentAudio then
         TrackManager.destroyEffect( self )
         self.cl_trackPosition = newPosition
         self.cl_ended = false
@@ -81,7 +82,6 @@ function CustomRadioSpeaker.remote_radio_controller( self, params )
     self.cl_playState = newState
 
     local isRealTrack = newAudio ~= nil and newAudio ~= ""
-
     if not ( newState and isRealTrack ) then
         self:cl_stopEffect()
         return
@@ -99,7 +99,6 @@ function CustomRadioSpeaker.remote_radio_controller( self, params )
     end
 
     local isPlaying = TrackManager.isValidEffect( self ) and self.cl_audio_effect:isPlaying()
-
     if isPlaying then
         TrackManager.applyVolume( self )
 
@@ -111,8 +110,7 @@ function CustomRadioSpeaker.remote_radio_controller( self, params )
         return
     end
 
-    local nearEnd = duration > 0 and newPosition >= duration - END_MARGIN_MS
-    if self.cl_ended or nearEnd then
+    if self.cl_ended then
         return
     end
 
@@ -121,7 +119,6 @@ function CustomRadioSpeaker.remote_radio_controller( self, params )
     end
 
     if TrackManager.isValidEffect( self ) then
-        TrackManager.applyVolume( self )
         self:cl_startEffect( newPosition )
     end
 end
@@ -138,13 +135,13 @@ end
 
 function CustomRadioSpeaker.remote_radio_controller_volume( self, volume )
     self.cl_volume = volume or 1.0
-    self.cl_isMuted = false
     TrackManager.applyVolume( self )
 end
 
 function CustomRadioSpeaker.remote_radio_controller_destroy( self )
     TrackManager.destroyEffect( self )
     self.cl_currentAudio = nil
+    self.cl_playState = false
     self.cl_trackPosition = 0
     self.cl_ended = false
     self.cl_effectStarted = false

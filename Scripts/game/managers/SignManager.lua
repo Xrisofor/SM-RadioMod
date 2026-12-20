@@ -1,9 +1,19 @@
+-- (c) Xrisofor / https://github.com/Xrisofor/SM-RadioMod
+-- Some parts were written with assistance from Google Gemini
+
 SignManager = class()
 
 local SIGN_SCALE_MULTIPLIER = 0.65
-local cachedColors = {}
-local activeSince = {}
 local UV_SYNC_DELAY = 0.1
+local activeSince = {}
+
+local function utf8CharLen( s, p )
+    local b = string.byte( s, p )
+    if b >= 240 then return 4 end
+    if b >= 224 then return 3 end
+    if b >= 192 then return 2 end
+    return 1
+end
 
 local function utf8Sub( s, from, to )
     if not s or s == "" then return "" end
@@ -12,27 +22,16 @@ local function utf8Sub( s, from, to )
 
     local len = string.len( s )
     local charIdx = 0
-    local byteStart = nil
-    local byteEnd = nil
-
+    local byteStart, byteEnd
     local p = 1
+
     while p <= len do
         charIdx = charIdx + 1
         if charIdx == from then
             byteStart = p
         end
 
-        local b = string.byte( s, p )
-        local charLen = 1
-        if b >= 240 then
-            charLen = 4
-        elseif b >= 224 then
-            charLen = 3
-        elseif b >= 192 then
-            charLen = 2
-        end
-
-        p = p + charLen
+        p = p + utf8CharLen( s, p )
 
         if charIdx == to then
             byteEnd = p - 1
@@ -41,9 +40,7 @@ local function utf8Sub( s, from, to )
     end
 
     if not byteStart then return "" end
-    byteEnd = byteEnd or ( p - 1 )
-
-    return string.sub( s, byteStart, byteEnd )
+    return string.sub( s, byteStart, byteEnd or ( p - 1 ) )
 end
 
 local function utf8Chars( s )
@@ -53,16 +50,7 @@ local function utf8Chars( s )
     local len = string.len( s )
     local p = 1
     while p <= len do
-        local b = string.byte( s, p )
-        local charLen = 1
-        if b >= 240 then
-            charLen = 4
-        elseif b >= 224 then
-            charLen = 3
-        elseif b >= 192 then
-            charLen = 2
-        end
-
+        local charLen = utf8CharLen( s, p )
         table.insert( chars, string.sub( s, p, p + charLen - 1 ) )
         p = p + charLen
     end
@@ -160,10 +148,20 @@ local function splitTextForSigns( text, signs )
     return results
 end
 
-local function cacheSignColor( sign )
-    if sign and sign.interactable and sm.exists( sign.interactable ) and sign.cl and sign.cl.state and sign.cl.state.selected then
-        cachedColors[ sign.interactable.id ] = sign.cl.state.selected
+local function isSignReady( sign, now )
+    if not sign.active then
+        activeSince[ sign.id ] = nil
+        return false
     end
+
+    local currentTime = now or 0
+    local since = activeSince[ sign.id ]
+    if not since then
+        activeSince[ sign.id ] = currentTime
+        return false
+    end
+
+    return ( currentTime - since ) >= UV_SYNC_DELAY
 end
 
 function SignManager.sv_ensurePatch()
@@ -200,25 +198,12 @@ function SignManager.cl_ensurePatch( self )
 
     DigitalSign._customRadioPatched = true
     local origUpdateLook = DigitalSign.cl_updateLook
-    local origUpdateUvFrame = DigitalSign.cl_updateUvFrame
-    local origOnClientDataUpdate = DigitalSign.client_onClientDataUpdate
-
-    function DigitalSign.client_onClientDataUpdate( sign, data )
-        origOnClientDataUpdate( sign, data )
-        cacheSignColor( sign )
-    end
-
-    function DigitalSign.cl_updateUvFrame( sign )
-        cacheSignColor( sign )
-        origUpdateUvFrame( sign )
-    end
 
     function DigitalSign.cl_updateLook( sign )
         if sign.cl and sign.cl.textWidth == nil and sign.cl_textLimit then
             sign:cl_textLimit( ( sign.cl.state and sign.cl.state.text ) or "" )
         end
 
-        cacheSignColor( sign )
         origUpdateLook( sign )
 
         if not sign.cl or not sign.cl.textEffect or not sm.exists( sign.cl.textEffect ) then
@@ -269,19 +254,8 @@ function SignManager.getConnectedSigns( self )
 end
 
 function SignManager.areSignsReady( self, now )
-    local signs = SignManager.getConnectedSigns( self )
-    for _, entry in ipairs( signs ) do
-        local sign = entry.interactable
-        if not sign.active then
-            activeSince[ sign.id ] = nil
-            return false
-        end
-        local since = activeSince[ sign.id ]
-        if not since then
-            activeSince[ sign.id ] = now or 0
-            return false
-        end
-        if ( ( now or 0 ) - since ) < UV_SYNC_DELAY then
+    for _, entry in ipairs( SignManager.getConnectedSigns( self ) ) do
+        if not isSignReady( entry.interactable, now ) then
             return false
         end
     end
@@ -293,30 +267,17 @@ function SignManager.cl_getSignsColors( self, now )
 
     local colors = {}
     local hasPending = false
-    local signs = SignManager.getConnectedSigns( self )
-    local currentTime = now or 0
 
-    for _, entry in ipairs( signs ) do
+    for _, entry in ipairs( SignManager.getConnectedSigns( self ) ) do
         local sign = entry.interactable
-        if sign.active then
-            local since = activeSince[ sign.id ]
-            if not since then
-                activeSince[ sign.id ] = currentTime
-                hasPending = true
-            elseif ( currentTime - since ) < UV_SYNC_DELAY then
-                hasPending = true
+        if isSignReady( sign, now ) then
+            local frameIndex = sign:getUvFrameIndex()
+            if frameIndex and frameIndex >= 0 then
+                colors[ sign.id ] = frameIndex + 1
             else
-                local frameIndex = sign:getUvFrameIndex()
-                if frameIndex and frameIndex >= 0 then
-                    local color = frameIndex + 1
-                    cachedColors[ sign.id ] = color
-                    colors[ sign.id ] = color
-                else
-                    hasPending = true
-                end
+                hasPending = true
             end
         else
-            activeSince[ sign.id ] = nil
             hasPending = true
         end
     end

@@ -1,12 +1,10 @@
+-- (c) Xrisofor / https://github.com/Xrisofor/SM-RadioMod
+-- Some parts were written with assistance from Google Gemini
+
 FmManager = class()
 
-if not fmdata then
-    fmdata = {}
-end
-
-if not fmantenna then
-    fmantenna = {}
-end
+fmdata = fmdata or {}
+fmantenna = fmantenna or {}
 
 function FmManager.cl_onCreate( self )
     self.cl_fmEnabled = false
@@ -14,6 +12,7 @@ function FmManager.cl_onCreate( self )
     self.cl_fmCurrentTrack = nil
     self.cl_fmTrackPosition = 0
     self.cl_lastAntennaFreq = nil
+    self.cl_fmSenderId = self.interactable and self.interactable.id or nil
 end
 
 function FmManager.getAntennaFrequency( self )
@@ -35,13 +34,18 @@ function FmManager.hasAntenna( self )
 end
 
 function FmManager.clearSender( self )
-    if not self.interactable then return end
-
-    local myId = self.interactable.id
-    if self.cl_lastAntennaFreq ~= nil and fmdata[ self.cl_lastAntennaFreq ] then
-        fmdata[ self.cl_lastAntennaFreq ][ myId ] = nil
-    end
+    local myId = self.cl_fmSenderId or ( self.interactable and self.interactable.id )
+    local prevFreq = self.cl_lastAntennaFreq
     self.cl_lastAntennaFreq = nil
+
+    if not myId or prevFreq == nil or not fmdata[ prevFreq ] then
+        return
+    end
+
+    fmdata[ prevFreq ][ myId ] = nil
+    if next( fmdata[ prevFreq ] ) == nil then
+        fmdata[ prevFreq ] = nil
+    end
 end
 
 function FmManager.cl_updateSender( self, shouldPlay )
@@ -54,15 +58,13 @@ function FmManager.cl_updateSender( self, shouldPlay )
         return
     end
 
-    local myId = self.interactable.id
+    local myId = self.cl_fmSenderId or self.interactable.id
     local targetFreq = FmManager.getAntennaFrequency( self )
 
-    if self.cl_lastAntennaFreq ~= nil and self.cl_lastAntennaFreq ~= targetFreq then
-        if fmdata[ self.cl_lastAntennaFreq ] then
-            fmdata[ self.cl_lastAntennaFreq ][ myId ] = nil
-        end
+    if self.cl_lastAntennaFreq ~= targetFreq then
+        FmManager.clearSender( self )
+        self.cl_lastAntennaFreq = targetFreq
     end
-    self.cl_lastAntennaFreq = targetFreq
 
     if targetFreq == nil then
         return
@@ -79,6 +81,9 @@ function FmManager.cl_updateSender( self, shouldPlay )
         }
     else
         fmdata[ targetFreq ][ myId ] = nil
+        if next( fmdata[ targetFreq ] ) == nil then
+            fmdata[ targetFreq ] = nil
+        end
     end
 end
 
@@ -87,11 +92,12 @@ function FmManager.cl_onDestroy( self )
 end
 
 function FmManager.getSignal( freq )
-    if freq == nil or not fmdata[ freq ] then
+    local list = freq ~= nil and fmdata[ freq ]
+    if not list then
         return nil
     end
 
-    for _, entry in pairs( fmdata[ freq ] ) do
+    for _, entry in pairs( list ) do
         if entry and entry.track and entry.track ~= "" then
             return entry
         end
@@ -103,13 +109,11 @@ end
 function FmManager.getStations()
     local freqsMap = {}
 
-    for freq, list in pairs( fmdata ) do
+    for freq in pairs( fmdata ) do
         if type( freq ) == "number" then
-            for _, entry in pairs( list ) do
-                if entry and entry.track and entry.track ~= "" then
-                    freqsMap[ freq ] = entry
-                    break
-                end
+            local signal = FmManager.getSignal( freq )
+            if signal then
+                freqsMap[ freq ] = signal
             end
         end
     end

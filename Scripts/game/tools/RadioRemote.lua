@@ -1,5 +1,6 @@
 dofile( "$GAME_DATA/Scripts/game/AnimationUtil.lua" )
 dofile( "$SURVIVAL_DATA/Scripts/util.lua" )
+dofile( "$CONTENT_DATA/Scripts/game/Utilities.lua" )
 
 RadioRemote = class()
 
@@ -10,15 +11,21 @@ local renderablesTp = {
 }
 local renderablesFp = { "$GAME_DATA/Character/Char_Tools/Char_liftremote/char_liftremote_fp_animlist.rend" }
 
-local currentRenderablesTp = {}
-local currentRenderablesFp = {}
-
 sm.tool.preloadRenderables( renderables )
 sm.tool.preloadRenderables( renderablesTp )
 sm.tool.preloadRenderables( renderablesFp )
 
+local currentRenderablesTp = {}
+local currentRenderablesFp = {}
+for _, v in ipairs( renderablesTp ) do table.insert( currentRenderablesTp, v ) end
+for _, v in ipairs( renderablesFp ) do table.insert( currentRenderablesFp, v ) end
+for _, v in ipairs( renderables ) do
+    table.insert( currentRenderablesTp, v )
+    table.insert( currentRenderablesFp, v )
+end
+
 local function isCustomRadioShape( shape )
-    return shape ~= nil and CUSTOM_RADIO_UUIDS[tostring( shape.uuid )] == true
+    return shape ~= nil and CUSTOM_RADIO_UUIDS[ tostring( shape.uuid ) ] == true
 end
 
 local RECONNECT_SEARCH_RADIUS = 0.05
@@ -30,7 +37,8 @@ end
 
 function RadioRemote:trySendSavedConnectionToOwner()
     local pos = self.storageSave.connectedPos
-    if not pos then
+    local owner = self.tool:getOwner()
+    if not pos or not owner or not sm.exists( owner ) then
         return
     end
 
@@ -38,7 +46,7 @@ function RadioRemote:trySendSavedConnectionToOwner()
     for _, body in ipairs( contacts.bodies ) do
         for _, shape in ipairs( body:getShapes() ) do
             if isCustomRadioShape( shape ) then
-                self.network:sendToClient( self.tool:getOwner(), "client_restoreConnection", shape )
+                self.network:sendToClient( owner, "client_restoreConnection", shape )
                 return
             end
         end
@@ -46,22 +54,12 @@ function RadioRemote:trySendSavedConnectionToOwner()
 end
 
 function RadioRemote:server_setConnection( pos )
-    if pos ~= nil then
-        self.storageSave.connectedPos = {
-            x = pos.x,
-            y = pos.y,
-            z = pos.z
-        }
-    else
-        self.storageSave.connectedPos = nil
-    end
+    self.storageSave.connectedPos = pos and { x = pos.x, y = pos.y, z = pos.z } or nil
     self.storage:save( self.storageSave )
 end
 
 function RadioRemote.client_onCreate( self )
-    self.isLocal = self.tool:isLocal()
     self.ConnectionCustomRadio = nil
-
     self:loadAnimations()
 end
 
@@ -86,34 +84,24 @@ end
 function RadioRemote.loadAnimations( self )
     self.tpAnimations = createTpAnimations( self.tool, {
         idle = { "weldtool_idle" },
-        use = { "weldtool_use_idle", {
-            nextAnimation = "idle"
-        } },
-        use_err = { "weldtool_use_error", {
-            nextAnimation = "idle"
-        } },
-        pickup = { "weldtool_pickup", {
-            nextAnimation = "idle"
-        } },
+        use = { "weldtool_use_idle", { nextAnimation = "idle" } },
+        use_err = { "weldtool_use_error", { nextAnimation = "idle" } },
+        pickup = { "weldtool_pickup", { nextAnimation = "idle" } },
         putdown = { "weldtool_putdown" }
     } )
 
     local movementAnimations = {
         idle = "weldtool_idle",
         idleRelaxed = "weldtool_idle_relaxed",
-
         runFwd = "weldtool_run_fwd",
         runBwd = "weldtool_run_bwd",
         sprint = "weldtool_sprint",
-
         jump = "weldtool_jump_start",
         jumpUp = "weldtool_jump_up",
         jumpDown = "weldtool_jump_down",
-
         land = "weldtool_jump_land",
         landFwd = "weldtool_jump_land_fwd",
         landBwd = "weldtool_jump_land_bwd",
-
         crouchIdle = "weldtool_crouch_idle",
         crouchFwd = "weldtool_crouch_fwd",
         crouchBwd = "weldtool_crouch_bwd"
@@ -125,18 +113,10 @@ function RadioRemote.loadAnimations( self )
 
     if self.tool:isLocal() then
         self.fpAnimations = createFpAnimations( self.tool, {
-            idle = { "weldtool_idle", {
-                looping = true
-            } },
-            use = { "weldtool_use_into", {
-                nextAnimation = "idle"
-            } },
-            use_err = { "weldtool_use_error", {
-                nextAnimation = "idle"
-            } },
-            equip = { "weldtool_pickup", {
-                nextAnimation = "idle"
-            } },
+            idle = { "weldtool_idle", { looping = true } },
+            use = { "weldtool_use_into", { nextAnimation = "idle" } },
+            use_err = { "weldtool_use_error", { nextAnimation = "idle" } },
+            equip = { "weldtool_pickup", { nextAnimation = "idle" } },
             unequip = { "weldtool_putdown" }
         } )
     end
@@ -146,11 +126,7 @@ function RadioRemote.loadAnimations( self )
 end
 
 function RadioRemote.client_onUpdate( self, dt )
-    local crouchWeight = self.tool:isCrouching() and 1.0 or 0.0
-    local normalWeight = 1.0 - crouchWeight
-    local totalWeight = 0.0
-
-    if self.tool:isLocal() then
+    if self.tool:isLocal() and self.fpAnimations then
         updateFpAnimations( self.fpAnimations, self.equipped, dt )
     end
 
@@ -159,20 +135,18 @@ function RadioRemote.client_onUpdate( self, dt )
             self.intendedEquipped = false
             self.equipped = true
         end
-
         return
     end
 
+    local totalWeight = 0.0
     for name, animation in pairs( self.tpAnimations.animations ) do
         animation.time = animation.time + dt
 
         if name == self.tpAnimations.currentAnimation then
             animation.weight = math.min( animation.weight + ( self.tpAnimations.blendSpeed * dt ), 1.0 )
 
-            if animation.looping == true then
-                if animation.time >= animation.info.duration then
-                    animation.time = animation.time - animation.info.duration
-                end
+            if animation.looping == true and animation.time >= animation.info.duration then
+                animation.time = animation.time - animation.info.duration
             end
 
             if animation.time >= animation.info.duration - self.blendTime and not animation.looping then
@@ -196,9 +170,6 @@ function RadioRemote.client_onUpdate( self, dt )
         local weight = animation.weight / totalWeight
         if name == "idle" then
             self.tool:updateMovementAnimation( animation.time, weight )
-        elseif animation.crouch then
-            self.tool:updateAnimation( animation.info.name, animation.time, weight * normalWeight )
-            self.tool:updateAnimation( animation.crouch.name, animation.time, weight * crouchWeight )
         else
             self.tool:updateAnimation( animation.info.name, animation.time, weight )
         end
@@ -210,22 +181,6 @@ function RadioRemote.client_onEquip( self )
 
     self.intendedEquipped = true
 
-    currentRenderablesTp = {}
-    currentRenderablesFp = {}
-
-    for _, v in pairs( renderablesTp ) do
-        currentRenderablesTp[#currentRenderablesTp + 1] = v
-    end
-    for _, v in pairs( renderablesFp ) do
-        currentRenderablesFp[#currentRenderablesFp + 1] = v
-    end
-    for _, v in pairs( renderables ) do
-        currentRenderablesTp[#currentRenderablesTp + 1] = v
-    end
-    for _, v in pairs( renderables ) do
-        currentRenderablesFp[#currentRenderablesFp + 1] = v
-    end
-
     self.tool:setTpRenderables( currentRenderablesTp )
     if self.tool:isLocal() then
         self.tool:setFpRenderables( currentRenderablesFp )
@@ -234,7 +189,7 @@ function RadioRemote.client_onEquip( self )
     self:loadAnimations()
 
     setTpAnimation( self.tpAnimations, "pickup", 0.0001 )
-    if self.tool:isLocal() then
+    if self.tool:isLocal() and self.fpAnimations then
         swapFpAnimation( self.fpAnimations, "unequip", "equip", 0.2 )
     end
 end
@@ -247,7 +202,7 @@ function RadioRemote.client_onUnequip( self )
 
     if sm.exists( self.tool ) then
         setTpAnimation( self.tpAnimations, "putdown" )
-        if self.tool:isLocal() and self.fpAnimations.currentAnimation ~= "unequip" then
+        if self.tool:isLocal() and self.fpAnimations and self.fpAnimations.currentAnimation ~= "unequip" then
             swapFpAnimation( self.fpAnimations, "equip", "unequip", 0.2 )
         end
     end
@@ -264,25 +219,17 @@ function RadioRemote.client_onEquippedUpdate( self, primaryState, secondaryState
     end
 
     local _, result = sm.localPlayer.getRaycast( 7.5 )
-    local shape = nil
+    local shape
     local isCustomRadio = false
 
     if sm.exists( result ) and result.type == "body" then
         shape = result:getShape()
+        isCustomRadio = isCustomRadioShape( shape )
 
-        if isCustomRadioShape( shape ) then
-            local keyBindingText = sm.gui.getKeyBinding( "Create", true )
-            if self.ConnectionCustomRadio == nil then
-                sm.gui.setInteractionText( "", keyBindingText, "#{CONTROLLER_UPGRADE_Connections}" )
-            else
-                sm.gui.setInteractionText( "", keyBindingText, "#{INTERACTION_REFINE}" )
-            end
-
-            isCustomRadio = true
+        local keyBindingText = sm.gui.getKeyBinding( "Create", true )
+        if isCustomRadio then
+            sm.gui.setInteractionText( "", keyBindingText, self.ConnectionCustomRadio == nil and "#{CONTROLLER_UPGRADE_Connections}" or "#{INTERACTION_REFINE}" )
         else
-            isCustomRadio = false
-
-            local keyBindingText = sm.gui.getKeyBinding( "Create", true )
             sm.gui.setInteractionText( "", keyBindingText, "#{INFO_BUSY}" )
         end
     end
@@ -292,29 +239,20 @@ function RadioRemote.client_onEquippedUpdate( self, primaryState, secondaryState
             setFpAnimation( self.fpAnimations, "use", 0.5 )
 
             if self.ConnectionCustomRadio == nil then
-                if shape ~= nil then
-                    self.ConnectionCustomRadio = shape
-                    self:saveConnection()
-
-                    sm.audio.play( "ConnectTool - Selected" )
-                end
+                self.ConnectionCustomRadio = shape
+                sm.audio.play( "ConnectTool - Selected" )
             else
                 self.ConnectionCustomRadio = nil
-                self:saveConnection()
-
                 sm.audio.play( "ConnectTool - Released" )
             end
+            self:saveConnection()
+        elseif self.ConnectionCustomRadio ~= nil then
+            setFpAnimation( self.fpAnimations, "use", 0.5 )
+            sm.event.sendToInteractable( self.ConnectionCustomRadio.interactable, "cl_remoteInteract", "" )
+            sm.audio.play( "ConnectTool - Rotate" )
         else
-            if self.ConnectionCustomRadio ~= nil then
-                setFpAnimation( self.fpAnimations, "use", 0.5 )
-
-                sm.event.sendToInteractable( self.ConnectionCustomRadio.interactable, "cl_remoteInteract", "" )
-                sm.audio.play( "ConnectTool - Rotate" )
-            else
-                setFpAnimation( self.fpAnimations, "use_err", 0.5 )
-
-                sm.audio.play( "WeldTool - Error" )
-            end
+            setFpAnimation( self.fpAnimations, "use_err", 0.5 )
+            sm.audio.play( "WeldTool - Error" )
         end
     end
 

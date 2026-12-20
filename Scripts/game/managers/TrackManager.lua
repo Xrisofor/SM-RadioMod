@@ -1,3 +1,6 @@
+-- (c) Xrisofor / https://github.com/Xrisofor/SM-RadioMod
+-- Some parts were written with assistance from Google Gemini
+
 TrackManager = class()
 
 REPEAT_NONE = 0
@@ -12,7 +15,8 @@ local SETTING_FIELD = {
     repeat_mode = "sv_repeatMode",
     shuffle = "sv_shuffle",
     fm_mode = "sv_fmMode",
-    fm_frequency = "sv_fmFrequency"
+    fm_frequency = "sv_fmFrequency",
+    color = "sv_color"
 }
 
 function TrackManager.buildTrackInfo( source, key, fallbackName, modUUID )
@@ -44,6 +48,73 @@ local function addTrack( object, key, record )
     object.trackIndex[ key ] = #object.tracks
 end
 
+local function getOrCreatePlaylist( object, key, defaults )
+    local idx = object.playlistIndex[ key ]
+    if idx then
+        return object.playlists[ idx ], false
+    end
+
+    table.insert( object.playlists, defaults )
+    object.playlistIndex[ key ] = #object.playlists
+    return defaults, true
+end
+
+local function mergePlaylistsFromTable( object, data, addToAllTracks, logFilePath )
+    local allTracks = addToAllTracks and TrackManager.getPlaylistInfo( object, "All Tracks" ).Tracks or nil
+
+    for playlistName, rawEntry in pairs( data ) do
+        if type( playlistName ) == "string" and type( rawEntry ) == "table" then
+            local rawTracks, info = TrackManager.extractPlaylistData( rawEntry )
+
+            if rawTracks and #rawTracks > 0 then
+                local playlistModUUID = info and info.ModUUID
+                local tracks = {}
+                for _, t in ipairs( rawTracks ) do
+                    table.insert( tracks, TrackManager.buildTrackKey( t, playlistModUUID ) )
+                end
+
+                local playlist, isNew = getOrCreatePlaylist( object, playlistName, {
+                    Key = playlistName,
+                    Name = ( info and info.Name ) or playlistName,
+                    Author = ( info and info.Author ) or "Unknown",
+                    Image = ( info and info.Image ) or "Gui/Icons/default_image.png",
+                    ModUUID = info and info.ModUUID,
+                    Tracks = tracks
+                } )
+
+                if not isNew then
+                    for _, t in ipairs( tracks ) do
+                        table.insert( playlist.Tracks, t )
+                    end
+                end
+
+                if logFilePath then
+                    if isNew then
+                        print( "(Custom Radio / Radio Mod) Loaded playlist \"" .. playlistName .. "\" (" .. #tracks .. " tracks) from " .. logFilePath )
+                    else
+                        print( "(Custom Radio / Radio Mod) Merged playlist \"" .. playlistName .. "\" from " .. logFilePath )
+                    end
+                end
+
+                if allTracks then
+                    for _, t in ipairs( tracks ) do
+                        local found = false
+                        for _, existing in ipairs( allTracks ) do
+                            if existing == t then
+                                found = true
+                                break
+                            end
+                        end
+                        if not found then
+                            table.insert( allTracks, t )
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
 function TrackManager.sv_onCreate( self )
     TrackManager.loadCustomMusicTracks( self )
 
@@ -58,7 +129,8 @@ function TrackManager.sv_onCreate( self )
         shuffle = false,
         fm_mode = false,
         fm_frequency = nil,
-        track_position = 0
+        track_position = 0,
+        color = "170dcaff"
     }
     for k, v in pairs( defaults ) do
         if self.storageSave[ k ] == nil then
@@ -75,6 +147,7 @@ function TrackManager.sv_onCreate( self )
     self.sv_fmMode = self.storageSave.fm_mode
     self.sv_fmFrequency = self.storageSave.fm_frequency
     self.sv_trackPosition = self.storageSave.track_position or 0
+    self.sv_color = self.storageSave.color or "170dcaff"
 end
 
 function TrackManager.sv_onSave( self )
@@ -91,6 +164,7 @@ function TrackManager.sv_onSave( self )
     self.storageSave.fm_mode = self.sv_fmMode
     self.storageSave.fm_frequency = self.sv_fmFrequency
     self.storageSave.track_position = math.floor( self.sv_trackPosition or 0 )
+    self.storageSave.color = self.sv_color
 
     self.storage:save( self.storageSave )
 end
@@ -166,8 +240,8 @@ function TrackManager.sv_changeFmFrequency( self, freq )
     TrackManager.sv_updateSetting( self, "fm_frequency", freq, "cl_changeFmFrequency" )
 end
 
-function TrackManager.sv_getRadioInfo( self, player )
-    self.network:sendToClient( player, "cl_updateRadioInfo", {
+local function buildRadioInfo( self )
+    return {
         track = self.sv_audioName,
         playState = self.sv_playState,
         playSpeed = self.sv_playSpeed,
@@ -176,8 +250,21 @@ function TrackManager.sv_getRadioInfo( self, player )
         shuffle = self.sv_shuffle,
         fmMode = self.sv_fmMode,
         fmFrequency = self.sv_fmFrequency,
-        position = self.sv_trackPosition or 0
-    } )
+        position = self.sv_trackPosition or 0,
+        color = self.sv_color,
+        placedByPlayerId = self.sv_placedByPlayerId
+    }
+end
+
+function TrackManager.sv_getRadioInfo( self, player )
+    self.network:sendToClient( player, "cl_updateRadioInfo", buildRadioInfo( self ) )
+    if self.sv_placedByPlayerId and player and player.id == self.sv_placedByPlayerId then
+        self.sv_placedByPlayerId = nil
+    end
+end
+
+function TrackManager.sv_broadcastRadioInfo( self )
+    self.network:sendToClients( "cl_updateRadioInfo", buildRadioInfo( self ) )
 end
 
 function TrackManager.cl_onCreate( self )
@@ -193,7 +280,6 @@ function TrackManager.cl_onCreate( self )
     self.cl_isMuted = false
     self.cl_subtitlesEnabled = false
     self.cl_parsedSubtitles = {}
-    self.cl_lastSubtitleText = nil
     self.cl_trackPosition = 0
     self.cl_trackDuration = 0
     self.cl_elapsedTime = 0
@@ -215,6 +301,12 @@ function TrackManager.applyRadioInfo( self, data, onGuiRefresh )
 
     if data.track and data.track ~= "" then
         TrackManager.changeTrack( self, data.track )
+    else
+        TrackManager.destroyEffect( self )
+        self.cl_currentAudio = nil
+        self.cl_trackDuration = 0
+        self.cl_trackPosition = 0
+        self.cl_parsedSubtitles = {}
     end
 
     TrackManager.seekTo( self, data.position or 0 )
@@ -238,6 +330,14 @@ function TrackManager.loadCustomMusicTracks( object )
     object.tracks = {}
     object.trackIndex = {}
 
+    local function addEffectsFromTable( effects )
+        for name, effect in pairs( effects ) do
+            if type( name ) == "string" and name:gsub( ":", "" ) == name and type( effect ) == "table" and effect.radioMod then
+                addTrack( object, name, TrackManager.buildTrackInfo( effect.radioMod, name, name ) )
+            end
+        end
+    end
+
     local function loadTracks( filePath )
         if not sm.json.fileExists( filePath ) then
             print( "(Custom Radio / Radio Mod) File not found: " .. filePath )
@@ -250,33 +350,16 @@ function TrackManager.loadCustomMusicTracks( object )
             return
         end
 
-        local isEffectSet = false
-        for k, _ in pairs( data ) do
-            if type( k ) == "string" then
-                isEffectSet = true
-            end
-            break
-        end
-
-        if isEffectSet then
-            for name, effect in pairs( data ) do
-                if type( name ) == "string" and name:gsub( ":", "" ) == name and type( effect ) == "table" and effect.radioMod then
-                    local record = TrackManager.buildTrackInfo( effect.radioMod, name, name )
-                    addTrack( object, name, record )
-                end
-            end
+        local firstKey = next( data )
+        if type( firstKey ) == "string" then
+            addEffectsFromTable( data )
         else
             for _, file in ipairs( data ) do
                 local fullPath = "$CONTENT_DATA/Effects/Database/EffectSets/" .. file
                 if sm.json.fileExists( fullPath ) then
-                    local success2, effects = pcall( sm.json.open, fullPath )
-                    if success2 and type( effects ) == "table" then
-                        for name, effect in pairs( effects ) do
-                            if type( name ) == "string" and name:gsub( ":", "" ) == name and type( effect ) == "table" and effect.radioMod then
-                                local record = TrackManager.buildTrackInfo( effect.radioMod, name, name )
-                                addTrack( object, name, record )
-                            end
-                        end
+                    local ok, effects = pcall( sm.json.open, fullPath )
+                    if ok and type( effects ) == "table" then
+                        addEffectsFromTable( effects )
                     else
                         print( "(Custom Radio / Radio Mod) Failed to load effects from: " .. fullPath )
                     end
@@ -305,42 +388,28 @@ function TrackManager.extractPlaylistData( raw )
         return nil, nil
     end
 
-    if type( raw.Tracks ) == "table" then
-        local tracks = {}
-        for _, trackName in ipairs( raw.Tracks ) do
-            if type( trackName ) == "string" then
-                table.insert( tracks, trackName )
-            end
-        end
-        local info = {
-            Name = raw.Name,
-            Author = raw.Author,
-            Image = raw.Image,
-            ModUUID = raw.ModUUID
-        }
-        return tracks, info
-    end
-
+    local source = type( raw.Tracks ) == "table" and raw.Tracks or raw
     local tracks = {}
-    for _, trackName in ipairs( raw ) do
+    for _, trackName in ipairs( source ) do
         if type( trackName ) == "string" then
             table.insert( tracks, trackName )
         end
     end
-    return tracks, nil
+
+    local info = type( raw.Tracks ) == "table" and {
+        Name = raw.Name,
+        Author = raw.Author,
+        Image = raw.Image,
+        ModUUID = raw.ModUUID
+    } or nil
+
+    return tracks, info
 end
 
 function TrackManager.formatTime( ms )
-    ms = tonumber( ms ) or 0
-    if ms < 0 then
-        ms = 0
-    end
-
+    ms = math.max( 0, tonumber( ms ) or 0 )
     local totalSeconds = math.floor( ms / 1000 )
-    local minutes = math.floor( totalSeconds / 60 )
-    local seconds = totalSeconds % 60
-
-    return string.format( "%d:%02d", minutes, seconds )
+    return string.format( "%d:%02d", math.floor( totalSeconds / 60 ), totalSeconds % 60 )
 end
 
 function TrackManager.buildTrackKey( name, modUUID )
@@ -362,19 +431,6 @@ function TrackManager.getPlaylistInfo( object, playlistKey )
     }
 end
 
-local function getOrCreatePlaylist( object, key, defaults )
-    local idx = object.playlistIndex[ key ]
-
-    if idx then
-        return object.playlists[ idx ], false
-    end
-
-    table.insert( object.playlists, defaults )
-    object.playlistIndex[ key ] = #object.playlists
-
-    return defaults, true
-end
-
 function TrackManager.initCustomTracks( object )
     print( "(Custom Radio / Radio Mod) Loading tracks from registered mods" )
 
@@ -394,47 +450,7 @@ function TrackManager.initCustomTracks( object )
         end
     end
 
-    for playlistName, rawEntry in pairs( sm.radioMod.playlists ) do
-        if type( playlistName ) == "string" and type( rawEntry ) == "table" then
-            local rawTracks, info = TrackManager.extractPlaylistData( rawEntry )
-
-            if rawTracks and #rawTracks > 0 then
-                local playlistModUUID = info and info.ModUUID
-                local tracks = {}
-                for _, t in ipairs( rawTracks ) do
-                    table.insert( tracks, TrackManager.buildTrackKey( t, playlistModUUID ) )
-                end
-
-                local playlist, isNew = getOrCreatePlaylist( object, playlistName, {
-                    Key = playlistName,
-                    Name = ( info and info.Name ) or playlistName,
-                    Author = ( info and info.Author ) or "Unknown",
-                    Image = ( info and info.Image ) or "Gui/Icons/default_image.png",
-                    ModUUID = info and info.ModUUID,
-                    Tracks = tracks
-                } )
-                if not isNew then
-                    for _, t in ipairs( tracks ) do
-                        table.insert( playlist.Tracks, t )
-                    end
-                end
-
-                local allTracks = TrackManager.getPlaylistInfo( object, "All Tracks" ).Tracks
-                for _, t in ipairs( tracks ) do
-                    local found = false
-                    for _, existing in ipairs( allTracks ) do
-                        if existing == t then
-                            found = true
-                            break
-                        end
-                    end
-                    if not found then
-                        table.insert( allTracks, t )
-                    end
-                end
-            end
-        end
-    end
+    mergePlaylistsFromTable( object, sm.radioMod.playlists, true )
 end
 
 function TrackManager._loadPlaylistFile( object, filePath )
@@ -444,36 +460,7 @@ function TrackManager._loadPlaylistFile( object, filePath )
         return
     end
 
-    for playlistName, rawEntry in pairs( data ) do
-        if type( playlistName ) == "string" and type( rawEntry ) == "table" then
-            local rawTracks, info = TrackManager.extractPlaylistData( rawEntry )
-
-            if rawTracks and #rawTracks > 0 then
-                local playlistModUUID = info and info.ModUUID
-                local tracks = {}
-                for _, t in ipairs( rawTracks ) do
-                    table.insert( tracks, TrackManager.buildTrackKey( t, playlistModUUID ) )
-                end
-
-                local playlist, isNew = getOrCreatePlaylist( object, playlistName, {
-                    Key = playlistName,
-                    Name = ( info and info.Name ) or playlistName,
-                    Author = ( info and info.Author ) or "Unknown",
-                    Image = ( info and info.Image ) or "Gui/Icons/default_image.png",
-                    ModUUID = info and info.ModUUID,
-                    Tracks = tracks
-                } )
-                if isNew then
-                    print( "(Custom Radio / Radio Mod) Loaded playlist \"" .. playlistName .. "\" (" .. #tracks .. " tracks) from " .. filePath )
-                else
-                    for _, t in ipairs( tracks ) do
-                        table.insert( playlist.Tracks, t )
-                    end
-                    print( "(Custom Radio / Radio Mod) Merged playlist \"" .. playlistName .. "\" from " .. filePath )
-                end
-            end
-        end
-    end
+    mergePlaylistsFromTable( object, data, false, filePath )
 end
 
 function TrackManager.loadPlaylists( object )
@@ -592,11 +579,9 @@ end
 
 function TrackManager.setShuffle( object, state, tracks )
     object.cl_shuffle = state and true or false
-
     if object.cl_shuffle then
         TrackManager.rebuildShuffleQueue( object, tracks )
     end
-
     return object.cl_shuffle
 end
 
@@ -626,30 +611,20 @@ function TrackManager.sv_changeShuffle( object, state )
     object.network:sendToClients( "cl_changeShuffle", state )
 end
 
-function TrackManager.selectRandomTrack( object, callback )
-    local tracks = object.tracks or {}
-
-    if #tracks == 0 then
-        return
-    end
-
-    callback( tracks[ math.random( 1, #tracks ) ].Key )
-end
-
 function TrackManager.changeSound( object, direction, tracks, callback )
     if not tracks or #tracks == 0 then
         return
     end
 
     if object.cl_shuffle then
-        local next = TrackManager.nextShuffleTrack( object, tracks )
-        if next then
-            callback( next )
+        local nextTrack = TrackManager.nextShuffleTrack( object, tracks )
+        if nextTrack then
+            callback( nextTrack )
         end
         return
     end
 
-    local currentIndex = nil
+    local currentIndex
     for i, track in ipairs( tracks ) do
         if track == object.cl_currentAudio then
             currentIndex = i
@@ -676,9 +651,7 @@ end
 
 function TrackManager.destroyEffect( object )
     if TrackManager.isValidEffect( object ) then
-        if object.cl_audio_effect:isPlaying() then
-            object.cl_audio_effect:stop()
-        end
+        object.cl_audio_effect:stopImmediate()
         object.cl_audio_effect:destroy()
     end
     object.cl_audio_effect = nil
@@ -686,7 +659,7 @@ end
 
 function TrackManager.createEffect( object, trackName )
     if trackName and trackName ~= "" then
-        local host = nil
+        local host
 
         if object.tool and sm.exists( object.tool ) then
             local owner = object.tool:getOwner()
@@ -700,11 +673,9 @@ function TrackManager.createEffect( object, trackName )
             host = object.interactable
         end
 
-        if host then
-            object.cl_audio_effect = sm.effect.createEffect( trackName, host )
-        else
-            object.cl_audio_effect = sm.effect.createEffect( trackName )
-        end
+        object.cl_audio_effect = host
+            and sm.effect.createEffect( trackName, host )
+            or sm.effect.createEffect( trackName )
         TrackManager.applyVolume( object )
     else
         object.cl_audio_effect = nil
@@ -712,7 +683,7 @@ function TrackManager.createEffect( object, trackName )
 end
 
 function TrackManager.changeTrack( object, newTrack, onDestroyed )
-    if object.cl_currentAudio == newTrack then
+    if object.cl_currentAudio == newTrack and TrackManager.isValidEffect( object ) then
         return false
     end
 
@@ -731,9 +702,7 @@ function TrackManager.changeTrack( object, newTrack, onDestroyed )
     object.cl_trackDuration = info.Duration or 0
     object.cl_trackPosition = 0
     object.cl_trackStartRetries = 0
-
     object.cl_parsedSubtitles = SubtitleManager.loadSubtitles( info.Subtitles, info.ModUUID )
-    object.cl_lastSubtitleText = nil
 
     return true
 end
@@ -780,37 +749,34 @@ function TrackManager.sv_seekTrack( object, positionMs, callerPlayer )
     end
 end
 
+local function setRadioPoseWeight( object, weight )
+    if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
+        object.interactable:setPoseWeight( 0, weight )
+    end
+end
+
 function TrackManager.updateAudioEffect( object, play )
     if play then
         if TrackManager.hasRealTrack( object ) then
+            if not TrackManager.isValidEffect( object ) then
+                TrackManager.createEffect( object, object.cl_currentAudio )
+            end
             if TrackManager.isValidEffect( object ) and not object.cl_audio_effect:isPlaying() then
                 object.cl_audio_effect:start( ( object.cl_trackPosition or 0 ) / 1000.0 )
                 object.cl_effectJustStarted = true
                 object.cl_trackStartClock = object.cl_elapsedTime or 0
-
                 TrackManager.applyVolume( object )
-
-                if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
-                    object.interactable:setPoseWeight( 0, 1 )
-                end
+                setRadioPoseWeight( object, 1 )
             end
         else
             TrackManager.destroyEffect( object )
-
-            if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
-                object.interactable:setPoseWeight( 0, 0 )
-            end
+            setRadioPoseWeight( object, 0 )
         end
-    else
-        if TrackManager.isValidEffect( object ) then
-            if object.cl_audio_effect:isPlaying() then
-                object.cl_audio_effect:stop()
-            end
-
-            if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
-                object.interactable:setPoseWeight( 0, 0 )
-            end
+    elseif TrackManager.isValidEffect( object ) then
+        if object.cl_audio_effect:isPlaying() then
+            object.cl_audio_effect:stop()
         end
+        setRadioPoseWeight( object, 0 )
     end
 end
 
@@ -824,25 +790,22 @@ end
 function TrackManager.onTrackEnded( object, activeTracks, selectTrack, stopPlayback, onRestart )
     if object.cl_repeatMode == REPEAT_TRACK then
         TrackManager.destroyEffect( object )
-
         if onRestart then
             onRestart()
         end
-
         TrackManager.createEffect( object, object.cl_currentAudio )
         object.cl_effectJustStarted = true
         object.cl_trackPosition = 0
         object.cl_trackStartRetries = 0
-
         return
     end
 
     activeTracks = activeTracks or {}
 
     if object.cl_shuffle then
-        local next = TrackManager.nextShuffleTrack( object, activeTracks )
-        if next then
-            selectTrack( next )
+        local nextTrack = TrackManager.nextShuffleTrack( object, activeTracks )
+        if nextTrack then
+            selectTrack( nextTrack )
         end
         return
     end
@@ -873,11 +836,7 @@ function TrackManager.updateFmAudio( object, signal, shouldPlay, dt, driftThresh
         if TrackManager.isValidEffect( object ) and object.cl_audio_effect:isPlaying() then
             object.cl_audio_effect:stop()
         end
-
-        if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
-            object.interactable:setPoseWeight( 0, 0 )
-        end
-
+        setRadioPoseWeight( object, 0 )
         object.cl_fmCurrentTrack = nil
         object.cl_fmTrackPosition = 0
         return false
@@ -889,7 +848,6 @@ function TrackManager.updateFmAudio( object, signal, shouldPlay, dt, driftThresh
     if trackChanged then
         local hadEffect = TrackManager.isValidEffect( object )
         TrackManager.destroyEffect( object )
-
         if hadEffect and onTrackChanged then
             onTrackChanged()
         end
@@ -909,19 +867,13 @@ function TrackManager.updateFmAudio( object, signal, shouldPlay, dt, driftThresh
             object.cl_fmTrackPosition = signal.position or 0
             object.cl_audio_effect:start( object.cl_fmTrackPosition / 1000.0 )
             TrackManager.applyVolume( object )
-
-            if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
-                object.interactable:setPoseWeight( 0, 1 )
-            end
+            setRadioPoseWeight( object, 1 )
         end
     else
         if TrackManager.isValidEffect( object ) and object.cl_audio_effect:isPlaying() then
             object.cl_audio_effect:stop()
         end
-
-        if ( object.poseWeightCount or 0 ) > 0 and object.interactable then
-            object.interactable:setPoseWeight( 0, 0 )
-        end
+        setRadioPoseWeight( object, 0 )
     end
 
     if actualPlay and not trackChanged and wasPlaying then
@@ -931,7 +883,6 @@ function TrackManager.updateFmAudio( object, signal, shouldPlay, dt, driftThresh
         local drift = math.abs( ( object.cl_fmTrackPosition or 0 ) - ( signal.position or 0 ) )
         if drift > driftThresholdMs then
             object.cl_fmTrackPosition = signal.position or 0
-
             if TrackManager.isValidEffect( object ) and object.cl_audio_effect:isPlaying() then
                 object.cl_audio_effect:stop()
                 object.cl_audio_effect:start( object.cl_fmTrackPosition / 1000.0 )

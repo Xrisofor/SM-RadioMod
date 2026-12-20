@@ -1,3 +1,6 @@
+-- Original script by Axolot Games
+-- Modification by Xrisofor
+
 dofile( "$SURVIVAL_DATA/Scripts/util.lua" )
 
 CustomHorizontalSlider = class( nil )

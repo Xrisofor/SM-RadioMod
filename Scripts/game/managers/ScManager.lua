@@ -1,3 +1,6 @@
+-- (c) Xrisofor / https://github.com/Xrisofor/SM-RadioMod
+-- Some parts were written with assistance from Google Gemini
+
 ScManager = class()
 
 local REPEAT_NAME_TO_MODE = {
@@ -5,14 +8,6 @@ local REPEAT_NAME_TO_MODE = {
     track = REPEAT_TRACK,
     playlist = REPEAT_PLAYLIST
 }
-
-local function consumeFlag( self, flag )
-    if self[ flag ] then
-        self[ flag ] = nil
-        return true
-    end
-    return false
-end
 
 local function copyTrackInfo( info )
     if not info then
@@ -49,6 +44,13 @@ local function copyPlaylistInfo( playlist )
         TrackCount = #tracksCopy,
         Tracks = tracksCopy
     }
+end
+
+local function getCurrentTrackDuration( self )
+    if not self.sv_audioName or self.sv_audioName == "" then
+        return 0
+    end
+    return TrackManager.getTrackInfo( self, self.sv_audioName ).Duration or 0
 end
 
 local function rebuildServerShuffleQueue( self, tracks )
@@ -99,7 +101,7 @@ local function changeTrackStep( self, direction )
         return
     end
 
-    local currentIndex = nil
+    local currentIndex
     for i, track in ipairs( tracks ) do
         if track == self.sv_audioName then
             currentIndex = i
@@ -187,6 +189,58 @@ local function parseRepeatMode( mode )
     return nil
 end
 
+local COMMAND_HANDLERS = {
+    play = function( self ) setPlayState( self, true ) end,
+    stop = function( self ) setPlayState( self, false ) end,
+    toggle = function( self ) setPlayState( self, not self.sv_playState ) end,
+    next = function( self ) changeTrackStep( self, 1 ) end,
+    back = function( self ) changeTrackStep( self, -1 ) end,
+    random = function( self, cmd ) selectRandomTrack( self, cmd.value ) end,
+    setTrack = function( self, cmd )
+        if not self.sv_fmMode then
+            TrackManager.sv_changeTrack( self, cmd.value )
+            if cmd.extra then
+                TrackManager.sv_changePlayState( self, true )
+            end
+        end
+    end,
+    seek = function( self, cmd )
+        if not self.sv_fmMode then
+            TrackManager.sv_seekTrack( self, cmd.value )
+        end
+    end,
+    setPlaylist = function( self, cmd )
+        TrackManager.sv_changePlaylist( self, cmd.value )
+        self.sv_shuffleQueue = {}
+    end,
+    setShuffle = function( self, cmd )
+        TrackManager.sv_changeShuffle( self, cmd.value )
+        if cmd.value then
+            rebuildServerShuffleQueue( self, TrackManager.getPlaylistTracks( self, self.sv_playlist ) )
+        end
+    end,
+    toggleShuffle = function( self )
+        local nextShuffle = not self.sv_shuffle
+        TrackManager.sv_changeShuffle( self, nextShuffle )
+        if nextShuffle then
+            rebuildServerShuffleQueue( self, TrackManager.getPlaylistTracks( self, self.sv_playlist ) )
+        end
+    end,
+    setRepeatMode = function( self, cmd )
+        TrackManager.sv_changeRepeatMode( self, cmd.value )
+    end,
+    cycleRepeatMode = function( self )
+        local nextMode = ( ( self.sv_repeatMode or REPEAT_NONE ) + 1 ) % 3
+        TrackManager.sv_changeRepeatMode( self, nextMode )
+    end,
+    setFmMode = function( self, cmd )
+        TrackManager.sv_changeFmMode( self, cmd.value )
+    end,
+    setFmFrequency = function( self, cmd )
+        TrackManager.sv_changeFmFrequency( self, cmd.value )
+    end
+}
+
 function ScManager.sv_onCreate( self )
     if not self.interactable or not sm.exists( self.interactable ) then
         return
@@ -195,17 +249,22 @@ function ScManager.sv_onCreate( self )
     self.sv_shuffleQueue = {}
     self.sc_commandQueue = {}
 
+    local function enqueueTrack( trackKey, autoPlay )
+        if self.sv_fmMode then
+            return false, "FM mode is active"
+        end
+        if type( trackKey ) ~= "string" or not self.trackIndex or not self.trackIndex[ trackKey ] then
+            return false, "Track not found"
+        end
+        queueCommand( self, "setTrack", trackKey, autoPlay and true or false )
+        return true
+    end
+
     self.interactable.publicData = {
         sc_component = {
             type = self.componentType or "customRadio",
             api = {
                 getState = function()
-                    local duration = 0
-                    if self.sv_audioName and self.sv_audioName ~= "" then
-                        local info = TrackManager.getTrackInfo( self, self.sv_audioName )
-                        duration = info.Duration or 0
-                    end
-
                     return {
                         track = self.sv_audioName,
                         play_state = self.sv_playState,
@@ -216,7 +275,7 @@ function ScManager.sv_onCreate( self )
                         fm_mode = self.sv_fmMode,
                         fm_frequency = self.sv_fmFrequency,
                         position = math.floor( self.sv_trackPosition or 0 ),
-                        duration = duration
+                        duration = getCurrentTrackDuration( self )
                     }
                 end,
                 isPlaying = function()
@@ -229,11 +288,7 @@ function ScManager.sv_onCreate( self )
                     return math.floor( self.sv_trackPosition or 0 )
                 end,
                 getDuration = function()
-                    if not self.sv_audioName or self.sv_audioName == "" then
-                        return 0
-                    end
-                    local info = TrackManager.getTrackInfo( self, self.sv_audioName )
-                    return info.Duration or 0
+                    return getCurrentTrackDuration( self )
                 end,
                 getTrackInfo = function( trackName )
                     local key = trackName or self.sv_audioName
@@ -335,24 +390,10 @@ function ScManager.sv_onCreate( self )
                     return true
                 end,
                 setTrack = function( trackKey, autoPlay )
-                    if self.sv_fmMode then
-                        return false, "FM mode is active"
-                    end
-                    if type( trackKey ) ~= "string" or not self.trackIndex or not self.trackIndex[ trackKey ] then
-                        return false, "Track not found"
-                    end
-                    queueCommand( self, "setTrack", trackKey, autoPlay and true or false )
-                    return true
+                    return enqueueTrack( trackKey, autoPlay )
                 end,
                 playTrack = function( trackKey )
-                    if self.sv_fmMode then
-                        return false, "FM mode is active"
-                    end
-                    if type( trackKey ) ~= "string" or not self.trackIndex or not self.trackIndex[ trackKey ] then
-                        return false, "Track not found"
-                    end
-                    queueCommand( self, "setTrack", trackKey, true )
-                    return true
+                    return enqueueTrack( trackKey, true )
                 end,
                 seek = function( positionMs )
                     if self.sv_fmMode then
@@ -364,8 +405,7 @@ function ScManager.sv_onCreate( self )
                     if not self.sv_audioName or self.sv_audioName == "" then
                         return false, "No track selected"
                     end
-                    local info = TrackManager.getTrackInfo( self, self.sv_audioName )
-                    local duration = info.Duration or 0
+                    local duration = getCurrentTrackDuration( self )
                     if duration <= 0 then
                         return false, "Seeking unavailable for this track"
                     end
@@ -425,22 +465,6 @@ function ScManager.sv_onCreate( self )
 end
 
 function ScManager.sv_onFixedUpdate( self, dt )
-    if consumeFlag( self, "sc_set_state" ) then
-        setPlayState( self, not self.sv_playState )
-    end
-    if consumeFlag( self, "sc_play" ) then
-        setPlayState( self, true )
-    end
-    if consumeFlag( self, "sc_stop" ) then
-        setPlayState( self, false )
-    end
-    if consumeFlag( self, "sc_next_sound" ) then
-        changeTrackStep( self, 1 )
-    end
-    if consumeFlag( self, "sc_back_sound" ) then
-        changeTrackStep( self, -1 )
-    end
-
     if not self.sc_commandQueue or #self.sc_commandQueue == 0 then
         return
     end
@@ -449,52 +473,9 @@ function ScManager.sv_onFixedUpdate( self, dt )
     self.sc_commandQueue = {}
 
     for _, cmd in ipairs( queue ) do
-        if cmd.type == "play" then
-            setPlayState( self, true )
-        elseif cmd.type == "stop" then
-            setPlayState( self, false )
-        elseif cmd.type == "toggle" then
-            setPlayState( self, not self.sv_playState )
-        elseif cmd.type == "next" then
-            changeTrackStep( self, 1 )
-        elseif cmd.type == "back" then
-            changeTrackStep( self, -1 )
-        elseif cmd.type == "random" then
-            selectRandomTrack( self, cmd.value )
-        elseif cmd.type == "setTrack" then
-            if not self.sv_fmMode then
-                TrackManager.sv_changeTrack( self, cmd.value )
-                if cmd.extra then
-                    TrackManager.sv_changePlayState( self, true )
-                end
-            end
-        elseif cmd.type == "seek" then
-            if not self.sv_fmMode then
-                TrackManager.sv_seekTrack( self, cmd.value )
-            end
-        elseif cmd.type == "setPlaylist" then
-            TrackManager.sv_changePlaylist( self, cmd.value )
-            self.sv_shuffleQueue = {}
-        elseif cmd.type == "setShuffle" then
-            TrackManager.sv_changeShuffle( self, cmd.value )
-            if cmd.value then
-                rebuildServerShuffleQueue( self, TrackManager.getPlaylistTracks( self, self.sv_playlist ) )
-            end
-        elseif cmd.type == "toggleShuffle" then
-            local nextShuffle = not self.sv_shuffle
-            TrackManager.sv_changeShuffle( self, nextShuffle )
-            if nextShuffle then
-                rebuildServerShuffleQueue( self, TrackManager.getPlaylistTracks( self, self.sv_playlist ) )
-            end
-        elseif cmd.type == "setRepeatMode" then
-            TrackManager.sv_changeRepeatMode( self, cmd.value )
-        elseif cmd.type == "cycleRepeatMode" then
-            local nextMode = ( ( self.sv_repeatMode or REPEAT_NONE ) + 1 ) % 3
-            TrackManager.sv_changeRepeatMode( self, nextMode )
-        elseif cmd.type == "setFmMode" then
-            TrackManager.sv_changeFmMode( self, cmd.value )
-        elseif cmd.type == "setFmFrequency" then
-            TrackManager.sv_changeFmFrequency( self, cmd.value )
+        local handler = COMMAND_HANDLERS[ cmd.type ]
+        if handler then
+            handler( self, cmd )
         end
     end
 end

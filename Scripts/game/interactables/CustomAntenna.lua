@@ -8,16 +8,11 @@ CustomAntenna.connectionInput = sm.interactable.connectionType.logic + ( sm.inte
 CustomAntenna.colorNormal = sm.color.new( 0x6238f7ff )
 CustomAntenna.colorHighlight = sm.color.new( 0x864ff2ff )
 
-if not fmdata then
-    fmdata = {}
-end
-
-if not fmantenna then
-    fmantenna = {}
-end
+fmdata = fmdata or {}
+fmantenna = fmantenna or {}
 
 function CustomAntenna.isConnected( self )
-    local list = fmdata[self.cl_frequency]
+    local list = fmdata[ self.cl_frequency ]
     if not list then
         return false
     end
@@ -34,9 +29,9 @@ end
 function CustomAntenna.server_onCreate( self )
     local stored = self.storage:load() or {}
     self.sv_frequency = stored.frequency or 0
-    self.storage:save( {
-        frequency = self.sv_frequency
-    } )
+    if stored.frequency == nil then
+        self.storage:save( { frequency = self.sv_frequency } )
+    end
 end
 
 function CustomAntenna.server_onRefresh( self )
@@ -44,10 +39,8 @@ function CustomAntenna.server_onRefresh( self )
 end
 
 function CustomAntenna.sv_setFrequency( self, freq )
-    self.sv_frequency = math.floor( tonumber( freq ) or 0 )
-    self.storage:save( {
-        frequency = self.sv_frequency
-    } )
+    self.sv_frequency = math.max( 0, math.min( 255, math.floor( tonumber( freq ) or 0 ) ) )
+    self.storage:save( { frequency = self.sv_frequency } )
     self.network:sendToClients( "cl_setFrequency", self.sv_frequency )
 end
 
@@ -57,7 +50,6 @@ end
 
 function CustomAntenna.client_onCreate( self )
     self.cl_frequency = 0
-    self.cl_lastFreq = nil
     self.cl_antennaId = self.interactable.id
     self.network:sendToServer( "sv_requestInfo" )
 end
@@ -67,16 +59,14 @@ function CustomAntenna.cl_setFrequency( self, freq )
 end
 
 function CustomAntenna.client_onFixedUpdate( self )
-    local freq = self.cl_frequency
-    local id = self.cl_antennaId
-
-    fmantenna[id] = freq
-
-    self.cl_lastFreq = freq
+    fmantenna[ self.cl_antennaId ] = self.cl_frequency
 end
 
 function CustomAntenna.client_onDestroy( self )
-    fmantenna[self.cl_antennaId] = nil
+    fmantenna[ self.cl_antennaId ] = nil
+    if sm.exists( self.gui ) then
+        self.gui:destroy()
+    end
 end
 
 function CustomAntenna.client_onInteract( self, char, lookAt )
@@ -96,27 +86,24 @@ end
 
 function CustomAntenna.cl_createGui( self )
     self.gui = sm.gui.createGuiFromLayout( "$CONTENT_DATA/Gui/Layouts/Antenna.layout" )
-
     self.gui:setButtonCallback( "FmFrequencyUp", "onFmFrequencyUp" )
     self.gui:setButtonCallback( "FmFrequencyDown", "onFmFrequencyDown" )
 end
 
-function CustomAntenna.onFmFrequencyUp( self )
-    local next = math.min( 255, self.cl_frequency + 1 )
-    self.network:sendToServer( "sv_setFrequency", next )
-    self.cl_frequency = next
+local function changeFrequency( self, delta )
+    local nextFreq = math.max( 0, math.min( 255, self.cl_frequency + delta ) )
+    self.network:sendToServer( "sv_setFrequency", nextFreq )
+    self.cl_frequency = nextFreq
 
     if sm.exists( self.gui ) then
         self.gui:setText( "FmFrequencyLabel", "FM " .. tostring( self.cl_frequency ) )
     end
 end
 
-function CustomAntenna.onFmFrequencyDown( self )
-    local next = math.max( 0, self.cl_frequency - 1 )
-    self.network:sendToServer( "sv_setFrequency", next )
-    self.cl_frequency = next
+function CustomAntenna.onFmFrequencyUp( self )
+    changeFrequency( self, 1 )
+end
 
-    if sm.exists( self.gui ) then
-        self.gui:setText( "FmFrequencyLabel", "FM " .. tostring( self.cl_frequency ) )
-    end
+function CustomAntenna.onFmFrequencyDown( self )
+    changeFrequency( self, -1 )
 end

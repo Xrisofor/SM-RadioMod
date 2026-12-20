@@ -1,7 +1,9 @@
+-- (c) Xrisofor / https://github.com/Xrisofor/SM-RadioMod
+-- Some parts were written with assistance from Google Gemini
+
 SpeakerManager = class()
 
 function SpeakerManager.cl_onCreate( self )
-    self.cl_connectedSpeakers = {}
 end
 
 function SpeakerManager.isSpeakerShape( shape )
@@ -23,13 +25,11 @@ function SpeakerManager.getConnectedSpeakers( self )
         end
     end
 
-    self.cl_connectedSpeakers = speakers
     return speakers
 end
 
 function SpeakerManager.send( self, eventName, params )
-    local speakers = SpeakerManager.getConnectedSpeakers( self )
-    for _, speaker in ipairs( speakers ) do
+    for _, speaker in ipairs( SpeakerManager.getConnectedSpeakers( self ) ) do
         sm.event.sendToInteractable( speaker, eventName, params )
     end
 end

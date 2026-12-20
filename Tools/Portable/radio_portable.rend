@@ -17,7 +17,6 @@
 			{
 				"m_bars" : 
 				{
-					"color" : "000000ff",
 					"custom" : 
 					{
 						"stepUv" : 
@@ -34,7 +33,7 @@
 							]
 						}
 					},
-					"material" : "DifAsgNorStep_alpha",
+					"material" : "GlassLcapTransmission",
 					"textureList" : 
 					[
 						"$SURVIVAL_DATA/Objects/Textures/interactive/obj_interactive_boomboxbars_dif.tga",
